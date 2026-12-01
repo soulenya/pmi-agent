@@ -3,8 +3,8 @@
  * Increment BUILD_NUMBER and add an entry to CHANGELOG with every improvement.
  */
 
-export const BUILD_NUMBER = 329;
-export const BUILD_DATE = "2026-11-20";
+export const BUILD_NUMBER = 330;
+export const BUILD_DATE = "2026-12-01";
 
 export interface ChangelogEntry {
   build: number;
@@ -14,6 +14,17 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    build: 330,
+    date: "2026-12-01",
+    title: "Gerry can work with the pictures in a deck",
+    changes: [
+      "Gerry now knows everything that is on a slide, not only the text: every picture, shape and table. She can also look at a slide or a single picture and tell you what it shows, so \"remove the certification marks\" works.",
+      "Ask for a deck in the house theme and she copies it and restyles the copy where it is: background, font and text colours change, and every picture stays exactly where it was. She no longer rebuilds the deck from its text, which is what lost the pictures.",
+      "She can remove any picture, shape or table from a slide, move or resize things, and copy pictures from one deck into another at the same size and place.",
+      "Two limits from Google: a picture that was cropped arrives uncropped when copied to another deck, and she cannot add a picture from your computer or from an image file in Drive.",
+    ],
+  },
   {
     build: 329,
     date: "2026-11-20",

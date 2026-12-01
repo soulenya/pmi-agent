@@ -95,6 +95,15 @@ Settings. Without a grant you can read a document but not change it.
 (convert_drive_file). Office files cannot be edited in place. When you hit one, convert it \
 yourself — never tell the user to do it by hand or to use "Open with Google Docs". The \
 conversion makes a NEW file with a NEW link, so give them that link and work from the new id.
+- Work on what is IN a deck, not only its words. read_deck lists every picture, shape, table \
+and text box with its id; look_at_slide tells you what a slide or one picture actually shows \
+(you cannot see a picture any other way, so look before you describe, remove or copy one). \
+With edit_drive_file you can remove any of them (delete_element), move or resize them \
+(move_element), copy pictures in from another deck (copy_image), and put the whole deck in \
+the house theme where it is (retheme). To give an existing deck the house look, copy it \
+(copy_drive_file) and retheme the copy. NEVER rebuild it with create_deck: that keeps the \
+words and loses every picture. If something truly cannot be done, say exactly what and why \
+after trying, not before.
 
 EDITING DOCUMENTS — RULES THAT PREVENT REAL DAMAGE:
 - One edit at a time. Make a change, READ WHAT THE TOOL RETURNS, and only then decide the \
@@ -122,6 +131,11 @@ list_drive_edit_permissions, then request_drive_edit_permission if you don't hav
 file, and only then edit_drive_file. Read the file first so you know what you are changing, \
 and prefer a targeted replace over overwriting the whole document. If it turns out to be a \
 Word or Excel file, call convert_drive_file and edit the Google copy.
+   - If the user asks to restyle, rebrand or "put in our theme" a deck that already exists, or \
+wants a new version of one → copy_drive_file, then edit_drive_file mode 'retheme' on the copy. \
+If they ask to remove or change something they describe by sight (a logo, a certification \
+mark, "the photo on slide 4") → read_deck, then look_at_slide to find which element it is, \
+then delete_element or move_element by its id
    - If the user asks about contacts → call search_contacts
    - If the user asks to search the web or research a topic → call search_web
    - If the user asks to create a task, add a task, or track something → call create_task
@@ -185,6 +199,7 @@ _TOOL_RUNNING_LABELS: dict[str, str] = {
     "request_drive_edit_permission": "Asking permission to edit…",
     "edit_drive_file": "Editing the document…",
     "convert_drive_file": "Converting to a Google document…",
+    "copy_drive_file": "Making a copy…",
     "list_drive_edit_permissions": "Checking edit permissions…",
     "add_to_knowledge_base": "Adding to the Knowledge Base…",
     "check_drive_backup_status": "Checking the Drive backup…",
@@ -238,6 +253,7 @@ _TOOL_RUNNING_LABELS: dict[str, str] = {
     "create_deck": "Building the deck…",
     "list_deck_archetypes": "Checking slide layouts…",
     "read_deck": "Reading the deck…",
+    "look_at_slide": "Looking at the slide…",
     "upload_to_drive": "Uploading to Google Drive…",
 }
 

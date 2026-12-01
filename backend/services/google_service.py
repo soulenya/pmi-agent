@@ -1922,10 +1922,13 @@ def slides_read(file_id: str) -> dict:
     """Read a Google Slides deck as plain structure.
 
     Returns ``{title, width_in, height_in, slide_count, slides: [...]}``. Each
-    slide lists its text shapes in reading order with their object id and box,
-    which is what the model needs to reason about a deck it cannot see —
-    including where there is room to put something new.
+    slide lists EVERYTHING on it in ``elements``: text, pictures, shapes,
+    tables, lines and groups, each with its object id and box, which is what
+    the model needs to reason about a deck it cannot see. ``text`` keeps the
+    text shapes alone, in reading order.
     """
+    from services.decks import deck_elements
+
     svc = _build("slides", "v1")
     deck = svc.presentations().get(presentationId=file_id).execute()
     page = deck.get("pageSize") or {}
@@ -1945,13 +1948,78 @@ def slides_read(file_id: str) -> dict:
             "index": i + 1,
             "object_id": pg.get("objectId", ""),
             "text": texts,
+            "elements": deck_elements.describe_page(pg),
         })
     return {
         "title": deck.get("title", ""),
         "width_in": round(((page.get("width") or {}).get("magnitude") or 0) / _EMU_PER_INCH, 2),
         "height_in": round(((page.get("height") or {}).get("magnitude") or 0) / _EMU_PER_INCH, 2),
         "slide_count": len(slides),
+        "pictures": deck_elements.count(deck, "picture"),
         "slides": slides,
+    }
+
+
+def slides_get(file_id: str, fields: str | None = None) -> dict:
+    """The presentation as the Slides API returns it."""
+    svc = _build("slides", "v1")
+    extra = {"fields": fields} if fields else {}
+    return svc.presentations().get(presentationId=file_id, **extra).execute()
+
+
+def slides_batch(file_id: str, requests: list[dict]) -> list[dict]:
+    """Send prepared requests as one all-or-nothing update. Returns the replies."""
+    if not requests:
+        return []
+    svc = _build("slides", "v1")
+    result = svc.presentations().batchUpdate(
+        presentationId=file_id, body={"requests": requests}
+    ).execute()
+    return result.get("replies") or []
+
+
+def fetch_bytes(url: str, *, limit: int = 40 * 1024 * 1024) -> tuple[bytes, str]:
+    """Download a short-lived address Google handed out (a slide thumbnail, a
+    picture's contentUrl). They carry their own access, so no credentials go with it."""
+    import httpx
+
+    with httpx.Client(timeout=60.0, follow_redirects=True) as client:
+        resp = client.get(url)
+        resp.raise_for_status()
+        if len(resp.content) > limit:
+            raise ValueError("That picture is too large to fetch.")
+        return resp.content, (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+
+
+def slides_thumbnail(file_id: str, page_id: str) -> bytes:
+    """One slide rendered as a PNG, 1600 pixels wide: what a person sees."""
+    svc = _build("slides", "v1")
+    thumb = svc.presentations().pages().getThumbnail(
+        presentationId=file_id,
+        pageObjectId=page_id,
+        thumbnailProperties_mimeType="PNG",
+        thumbnailProperties_thumbnailSize="LARGE",
+    ).execute()
+    return fetch_bytes(thumb["contentUrl"])[0]
+
+
+def drive_copy_file(file_id: str, name: str = "") -> dict:
+    """Make a copy of a Drive file beside the original. Returns ``{id, name, mime_type, url, source_name}``."""
+    svc = _build("drive", "v3")
+    meta = svc.files().get(fileId=file_id, fields="id,name,mimeType", supportsAllDrives=True).execute()
+    source_name = meta.get("name", "") or file_id
+    copied = svc.files().copy(
+        fileId=file_id,
+        body={"name": name.strip() or f"Copy of {source_name}"},
+        supportsAllDrives=True,
+        fields="id,name,mimeType,webViewLink",
+    ).execute()
+    return {
+        "id": copied.get("id", ""),
+        "name": copied.get("name", ""),
+        "mime_type": copied.get("mimeType", meta.get("mimeType", "")),
+        "url": copied.get("webViewLink", ""),
+        "source_name": source_name,
     }
 
 
@@ -2064,7 +2132,7 @@ def slides_add_textbox(
 
 
 def slides_delete_object(file_id: str, object_id: str) -> None:
-    """Delete one page element (a shape, image or text box) by its object id."""
+    """Delete one page element (a picture, shape, table, line, group or text box) by its object id."""
     svc = _build("slides", "v1")
     svc.presentations().batchUpdate(
         presentationId=file_id,

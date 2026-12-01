@@ -69,6 +69,7 @@ _TOOLS = [
     "create_deck",
     "list_deck_archetypes",
     "read_deck",
+    "look_at_slide",
     "list_workroom_items",
     "log_workroom_progress",
     "get_file_template",

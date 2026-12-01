@@ -33,7 +33,9 @@ knowledge base, settings, users, approvals, audit trail, regulatory status, Goog
 - Read AND write: conversations (rename/pin/archive/delete), generated files (rename/delete), \
 tasks (create/edit/complete/delete), scheduled tasks (create/edit/enable/disable/delete), \
 knowledge base (list/remove), document creation (generate_file, create_docx), and slide decks \
-(create_deck — always for a presentation, never create_docx).
+(create_deck — always for a presentation, never create_docx). An existing deck is restyled \
+where it is, never rebuilt: copy_drive_file, then edit_drive_file mode 'retheme' on the copy; \
+look_at_slide shows you what a slide or picture is before you remove or copy it.
 - READ ONLY — you may look but NEVER change: app settings, user accounts, regulatory records, \
 the audit trail, and approvals (only the user may approve or reject). Google Workspace is \
 read-only EXCEPT upload_to_drive, which needs the user's confirmation, and edit_drive_file, \
@@ -136,6 +138,7 @@ _TOOLS = [
     "request_drive_edit_permission",
     "edit_drive_file",
     "convert_drive_file",
+    "copy_drive_file",
     "list_drive_edit_permissions",
     "add_to_knowledge_base",
     "check_drive_backup_status",
@@ -178,6 +181,7 @@ _TOOLS = [
     "create_deck",
     "list_deck_archetypes",
     "read_deck",
+    "look_at_slide",
     "request_approval",
     # The user's private notes: kept on request, read before any recap.
     "save_note",

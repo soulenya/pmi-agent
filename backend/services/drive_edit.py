@@ -387,6 +387,308 @@ async def _add_slide_text_box(
     )
 
 
+_SLIDE_FIELDS = "pageSize,slides(objectId,pageElements)"
+
+
+def _box_text(box: dict) -> str:
+    return f"{box['left']:.2f},{box['top']:.2f} {box['width']:.2f}x{box['height']:.2f}in"
+
+
+async def _retheme(db: AsyncSession, file_id: str, run) -> str:
+    """Put the whole deck in the house theme where it is. Nothing is moved or removed."""
+    from services import google_service as gs
+    from services.decks import retheme
+    from services.decks.drive_theme import get_deck_theme
+
+    theme, _ = await get_deck_theme(db)
+    deck = await run(lambda: gs.slides_get(file_id))
+    if not deck.get("slides"):
+        raise DriveEditError("That deck has no slides to restyle.")
+
+    # The deck's own theme first: what follows it changes by itself, and the
+    # slide-by-slide pass below has to know which colours the theme now holds.
+    scheme = retheme.Scheme.of_deck(deck)
+    theme_note = ""
+    try:
+        requests, themed = retheme.theme_requests(deck, theme)
+        await run(lambda: gs.slides_batch(file_id, requests))
+        scheme = themed
+    except Exception as exc:  # noqa: BLE001 — the slides can still be restyled one by one
+        logger.warning("Retheme: the deck's own theme could not be changed (%s)", exc)
+        theme_note = (
+            " The deck's built-in theme could not be changed, so a slide added by hand "
+            "later will come in the old look: apply the theme again after adding any."
+        )
+
+    per_slide, counts = retheme.slide_requests(deck, theme, scheme)
+    done = 0
+    for first, last, requests in retheme.batches(per_slide):
+        try:
+            await run(lambda r=requests: gs.slides_batch(file_id, r))
+        except Exception as exc:  # noqa: BLE001 — say exactly how far it got
+            logger.exception("Retheme stopped at slides %d-%d of %s", first, last, file_id)
+            raise DriveEditError(
+                (f"Slides 1 to {done} are in the house theme. " if done else "Nothing was restyled. ")
+                + f"Google refused the change to slides {first} to {last}: {exc}. "
+                "Tell the user how far it got; File → Version history in Slides restores the deck as it was."
+            ) from exc
+        done = last
+
+    if not theme_note:
+        try:
+            fonts = retheme.master_text_requests(deck, theme)
+            await run(lambda: gs.slides_batch(file_id, fonts))
+        except Exception as exc:  # noqa: BLE001 — only affects slides added later
+            logger.warning("Retheme: placeholder fonts on the master were not changed (%s)", exc)
+            theme_note = (
+                " A slide added by hand later will have the new colours but the old font."
+            )
+
+    def n(count: int, one: str, many: str | None = None) -> str:
+        return f"{count} {one if count == 1 else (many or one + 's')}"
+
+    parts = [n(counts.text, "piece of text", "pieces of text")]
+    if counts.fills:
+        parts.append(n(counts.fills, "filled box", "filled boxes"))
+    if counts.lines:
+        parts.append(n(counts.lines, "line"))
+    if counts.tables:
+        parts.append(n(counts.tables, "table"))
+    summary = (
+        f"put {n(counts.slides, 'slide')} in the house theme "
+        f"({theme.fonts.display}, the theme's background and text colours): restyled {', '.join(parts)}"
+    )
+    summary += (
+        f". {n(counts.pictures, 'picture')} left exactly as and where "
+        f"{'it was' if counts.pictures == 1 else 'they were'}"
+        if counts.pictures else ". Nothing was moved, resized or removed"
+    )
+    if counts.kept_colours:
+        summary += (
+            f". Kept {n(counts.kept_colours, 'run')} of coloured text the author chose "
+            "that still reads on the new background"
+        )
+    if counts.picture_backgrounds:
+        several = len(counts.picture_backgrounds) > 1
+        summary += (
+            f". Slide{'s' if several else ''} " + ", ".join(str(i) for i in counts.picture_backgrounds)
+            + f" {'have' if several else 'has'} a picture as {'their' if several else 'its'} background, "
+            "which was kept, so only the font changed there"
+        )
+    if counts.word_art:
+        summary += f". {n(counts.word_art, 'piece')} of word art cannot be restyled and still looks as before"
+    summary += (
+        ". Text sizes and positions are unchanged; the classification mark and page "
+        "numbers of a built deck are not added" + ("." + theme_note if theme_note else "")
+    )
+    return summary.rstrip(".")
+
+
+async def _copy_images(
+    file_id: str,
+    slide_id: str,
+    source_file_id: str,
+    source_ids: list[str],
+    box: dict | None,
+    run,
+) -> str:
+    """Copy pictures from another deck (or this one) onto one slide of this deck."""
+    from services import google_service as gs
+    from services.decks import slide_images
+    from services.decks.slide_edit import SlideEditError
+
+    if not slide_id:
+        raise DriveEditError(
+            "copy_image needs the id of the SLIDE the pictures go on in cell_range — "
+            "read_deck returns one per slide."
+        )
+    if not source_ids:
+        raise DriveEditError(
+            "copy_image needs source_ids: the ids of the pictures to copy, or a slide id "
+            "for every picture on that slide. read_deck on the source deck lists them."
+        )
+    target = await run(lambda: gs.slides_get(file_id, _SLIDE_FIELDS))
+    source = target
+    if source_file_id and source_file_id != file_id:
+        try:
+            source = await run(lambda: gs.slides_get(source_file_id, _SLIDE_FIELDS))
+        except Exception as exc:  # noqa: BLE001 — the reason is what the user needs
+            raise DriveEditError(
+                f"Could not read the deck the pictures are in ({exc}). It has to be a Google "
+                "Slides deck the account can open; a PowerPoint file is converted first with "
+                "convert_drive_file."
+            ) from exc
+    try:
+        batches, placed, problems = slide_images.copy_requests(source, target, slide_id, source_ids, box)
+    except SlideEditError as exc:
+        raise DriveEditError(str(exc)) from exc
+
+    # One request for all of them; if Google refuses, one picture at a time so
+    # a single bad picture does not cost the rest.
+    arrived: list[dict] = []
+    try:
+        await run(lambda: gs.slides_batch(file_id, [r for b in batches for r in b]))
+        arrived = placed
+    except Exception:  # noqa: BLE001
+        for requests, item in zip(batches, placed):
+            try:
+                await run(lambda r=requests: gs.slides_batch(file_id, r))
+                arrived.append(item)
+            except Exception as exc:  # noqa: BLE001
+                problems.append(f"Google would not copy {item['source_id']} ({exc})")
+    if not arrived:
+        raise DriveEditError("No picture was copied: " + "; ".join(problems) + ".")
+
+    page = next(p for p in target.get("slides") or [] if p.get("objectId") == slide_id)
+    lines = "; ".join(
+        f"{p['object_id']} at {_box_text(p)} (from {p['source_id']})" if "left" in p
+        else f"{p['object_id']} (from {p['source_id']})"
+        for p in arrived
+    )
+    summary = f"copied {len(arrived)} picture{'s' if len(arrived) != 1 else ''} onto slide {slide_id}: {lines}"
+    cropped = [p["object_id"] for p in arrived if p.get("cropped")]
+    if cropped:
+        summary += (
+            f". {len(cropped)} of them ({', '.join(cropped)}) had been cropped in the original; Google "
+            "does not copy a crop, so the whole picture now sits in the same frame — tell the user"
+        )
+    covered = slide_images.covered_text(page, arrived)
+    if covered:
+        summary += (
+            f". The copy now sits over text already on the slide ({', '.join(covered)}): "
+            "move one or the other with move_element"
+        )
+    if problems:
+        summary += ". Not copied: " + "; ".join(problems)
+    return summary
+
+
+async def _add_image(file_id: str, slide_id: str, url: str, box: dict | None, run) -> str:
+    from services import google_service as gs
+    from services.decks import slide_images
+    from services.decks.slide_edit import SlideEditError
+
+    if not slide_id:
+        raise DriveEditError("add_image needs the SLIDE's object id in cell_range — read_deck returns one per slide.")
+    target = await run(lambda: gs.slides_get(file_id, _SLIDE_FIELDS))
+    try:
+        requests, new_id = slide_images.add_request(target, slide_id, url, box)
+    except SlideEditError as exc:
+        raise DriveEditError(str(exc)) from exc
+    try:
+        await run(lambda: gs.slides_batch(file_id, requests))
+    except Exception as exc:  # noqa: BLE001 — almost always the address
+        raise DriveEditError(
+            f"Google could not fetch a picture from that address ({exc}). It has to be a PNG, "
+            "JPEG or GIF under 50 MB that opens without signing in."
+        ) from exc
+    return f"added the picture (id {new_id}) to slide {slide_id}, fitted inside the box you gave"
+
+
+async def _move_element(file_id: str, object_id: str, box: dict | None, run) -> str:
+    from services import google_service as gs
+    from services.decks import slide_images
+    from services.decks.slide_edit import SlideEditError
+
+    if not object_id:
+        raise DriveEditError("move_element needs the element's object id in cell_range — read_deck lists them.")
+    deck = await run(lambda: gs.slides_get(file_id, _SLIDE_FIELDS))
+    try:
+        request, before, after = slide_images.move_request(deck, object_id, box)
+    except SlideEditError as exc:
+        raise DriveEditError(str(exc)) from exc
+    await run(lambda: gs.slides_batch(file_id, [request]))
+    return f"moved {object_id} from {_box_text(before)} to {_box_text(after)}"
+
+
+async def _delete_element(file_id: str, object_id: str, run) -> str:
+    """Remove one thing from a slide: a picture, shape, table, line, group or text box."""
+    from services import google_service as gs
+    from services.decks import deck_elements
+
+    if not object_id:
+        raise DriveEditError(
+            "delete_element needs the element's object id in cell_range — read_deck lists "
+            "every picture, shape, table and text box with its id."
+        )
+    deck = await run(lambda: gs.slides_get(file_id, "slides(objectId,pageElements)"))
+    numbers = {p.get("objectId"): i for i, p in enumerate(deck.get("slides") or [], start=1)}
+    if object_id in numbers:
+        raise DriveEditError(
+            f"{object_id} is slide {numbers[object_id]}, not something on a slide. "
+            "Use delete_slide to remove a whole slide."
+        )
+    hit = deck_elements.find(deck, object_id)
+    if hit is None:
+        raise DriveEditError(
+            f'Nothing with the id "{object_id}" in this deck, so nothing was deleted. '
+            "Read it again with read_deck — ids change when a slide is rebuilt."
+        )
+    page, el, _, _ = hit
+    item = deck_elements.describe(el)
+    await run(lambda: gs.slides_delete_object(file_id, object_id))
+    what = deck_elements.label(item)
+    said = f' ("{_quote(item["text"], 40)}")' if item.get("text") else ""
+    return f"deleted the {what} {object_id}{said} from slide {numbers[page.get('objectId')]}"
+
+
+async def copy_file(db: AsyncSession, user_id: uuid.UUID, file_id: str, name: str = "") -> str:
+    """Make a copy of a Drive file to work on, leaving the original alone.
+
+    The copy is a new file with a new id. The user's edit grant on the
+    original, when there is one, is carried onto it, as it is for a conversion.
+    """
+    from services import google_service as gs
+
+    meta = await _meta(file_id)
+    source_name = meta.get("name") or file_id
+    if meta.get("mimeType") == "application/vnd.google-apps.folder":
+        raise DriveEditError(f'"{source_name}" is a folder. Copy one file at a time.')
+    missing = write_access_missing()
+    if missing:
+        raise DriveEditError(missing)
+
+    loop = asyncio.get_event_loop()
+    try:
+        copied = await loop.run_in_executor(None, lambda: gs.drive_copy_file(file_id, name))
+    except Exception as exc:  # noqa: BLE001 — surfaced to the user, not swallowed
+        logger.exception("Drive copy failed for %s", file_id)
+        hint = (
+            ""
+            if has_full_drive_write()
+            else (
+                " Little Gerry's Google connection can only write to files it created itself, "
+                "and copying someone else's file needs more: reconnect Google Workspace in "
+                "Settings and tick every permission box."
+            )
+        )
+        raise DriveEditError(f'Could not copy "{source_name}": {exc}.{hint}') from exc
+    if not copied.get("id"):
+        raise DriveEditError(f'Drive would not copy "{source_name}".')
+
+    inherited = await get_active_grant(db, user_id, file_id) is not None
+    if inherited:
+        await grant(
+            db, user_id, copied["id"],
+            file_name=copied.get("name", ""), mime_type=copied.get("mime_type", ""),
+            file_url=copied.get("url", ""),
+        )
+    permission = (
+        "Your edit permission carried across, so it is ready to edit now."
+        if inherited
+        else "Ask for edit permission on this NEW id (request_drive_edit_permission) before changing it."
+    )
+    return (
+        f'Copied "{source_name}".\n'
+        f'New file: "{copied.get("name", "")}"\n'
+        f'New file_id: {copied["id"]}\n'
+        f'Link: {copied.get("url", "")}\n'
+        f"{permission} The original is unchanged and keeps its own link. Everything in it "
+        "came across as it was, pictures included. Give the user the new link and use the "
+        "NEW file_id from now on."
+    )
+
+
 async def convert_to_google(
     db: AsyncSession, user_id: uuid.UUID, file_id: str
 ) -> str:
@@ -615,6 +917,8 @@ async def apply_edit(
     position: int | None = None,
     occurrence: int | None = None,
     all_occurrences: bool = False,
+    source_file_id: str = "",
+    source_ids: list[str] | None = None,
 ) -> str:
     """Perform one edit on a granted Drive file and return a summary line.
 
@@ -754,22 +1058,27 @@ async def apply_edit(
                 summary = await _add_slide_text_box(
                     db, file_id, cell_range, text, role=role, box=box, run=_run
                 )
-            elif mode == "delete_shape":
-                if not cell_range:
-                    raise DriveEditError(
-                        "delete_shape needs the shape's object id — read_deck returns one "
-                        "per text box."
-                    )
-                await _run(lambda: gs.slides_delete_object(file_id, cell_range))
-                summary = f"deleted shape {cell_range}"
+            elif mode in ("delete_element", "delete_shape"):
+                summary = await _delete_element(file_id, cell_range, _run)
             elif mode == "add_slide":
                 summary = await _add_slide(
                     db, file_id, slide=slide, position=position, run=_run
                 )
+            elif mode == "retheme":
+                summary = await _retheme(db, file_id, _run)
+            elif mode == "copy_image":
+                summary = await _copy_images(
+                    file_id, cell_range, source_file_id, source_ids or [], box, _run
+                )
+            elif mode == "add_image":
+                summary = await _add_image(file_id, cell_range, text, box, _run)
+            elif mode == "move_element":
+                summary = await _move_element(file_id, cell_range, box, _run)
             else:
                 raise DriveEditError(
-                    "Google Slides support replace, set_shape, add_text_box, "
-                    f'add_slide, delete_shape and delete_slide — not "{mode}".'
+                    "Google Slides support replace, set_shape, add_text_box, add_slide, "
+                    "retheme, copy_image, add_image, move_element, delete_element and "
+                    f'delete_slide — not "{mode}".'
                 )
 
         elif _is_text_file(mime):

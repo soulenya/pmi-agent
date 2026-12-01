@@ -41,6 +41,13 @@ The user can revoke any grant in Settings.
 (convert_drive_file). Office files cannot be edited in place; convert them yourself rather \
 than asking the user to. Conversion creates a NEW file with a NEW link — give them that link \
 and use the new id from then on.
+- Work on what is IN a deck, not only its words: read_deck lists every picture, shape, table \
+and text box with its id, and look_at_slide tells you what a slide or one picture shows (you \
+cannot see a picture any other way). edit_drive_file removes any of them (delete_element), \
+moves them (move_element), copies pictures in from another deck (copy_image) and puts a whole \
+deck in the house theme where it is (retheme). To give an existing deck the house look, copy \
+it (copy_drive_file) and retheme the copy — never rebuild it with create_deck, which keeps \
+the words and loses every picture.
 - Editing rules that prevent real damage: make ONE change, read what the tool returns (it \
 re-reads the document and shows the text around your edit), and only then decide the next. \
 Never repeat an edit because you are unsure it worked — check, or re-read the file. When \
@@ -112,6 +119,7 @@ _TOOLS = [
     "request_drive_edit_permission",
     "edit_drive_file",
     "convert_drive_file",
+    "copy_drive_file",
     "list_drive_edit_permissions",
     "add_to_knowledge_base",
     "check_drive_backup_status",
@@ -144,6 +152,7 @@ _TOOLS = [
     "create_deck",
     "list_deck_archetypes",
     "read_deck",
+    "look_at_slide",
     "search_drive_content",
     "list_workroom_items",
     "log_workroom_progress",

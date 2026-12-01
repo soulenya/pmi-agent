@@ -4,6 +4,63 @@
 
 ## Changelog
 
+### v5.43.0 · build 330 — 2026-12-01
+**Decks: Gerry sees the pictures, removes anything, copies pictures between decks, and changes the theme without rebuilding**
+
+Asked for a house-theme version of a deck that was mostly pictures, Gerry
+stopped: she could read only text boxes, so slides of CAD renders read as
+"a title and nothing else", a rebuilt deck would have had blank picture
+areas, and her delete worked on text boxes alone.
+
+- **`read_deck` lists everything on a slide** (`services/decks/deck_elements.py`):
+  pictures, shapes, tables, lines and groups as well as text, each with its
+  id and its place in inches, a group's members under it, and whether a
+  picture is cropped or described. It used to drop every element that had
+  no text.
+- **`look_at_slide`** (new tool). A list says a picture is there, not what
+  it is of. This shows the slide, or one picture alone, to the vision model
+  (the `document_extraction` task) and returns what it shows and any words
+  in it, with the slide's pictures and where each sits so the description
+  can be matched to an id. A question can be asked ("is there a
+  certification mark, and where?"). A render thousands of pixels across is
+  brought down to 1600 before it is sent.
+- **`edit_drive_file` mode `retheme`** (`services/decks/retheme.py`) puts a
+  deck in the house theme where it is. The background, font and text
+  colours change; pictures, positions and text sizes do not. A white box,
+  a dark line or a table that would not read on the new background is
+  changed; a colour chosen on purpose that still reads (one word in red) is
+  kept. The deck's own theme is changed too, so slides added by hand
+  match; when Google refuses that, the slides are still restyled and the
+  reply says so. A slide with a photograph as its background keeps it.
+- **`copy_drive_file`** (new tool) copies a Doc, Sheet or deck beside the
+  original. The restyle is done on the copy; the edit permission the
+  original had carries over, as it does for a conversion.
+- **`edit_drive_file` mode `copy_image`** (`services/decks/slide_images.py`)
+  copies pictures from another deck, or the same one, onto a slide: by
+  picture id, or a slide id for all of that slide's pictures. Each keeps
+  its size and place, or one is fitted into a box. The other deck is only
+  read. One picture Google will not fetch does not cost the others.
+- **Modes `delete_element`, `move_element`, `add_image`.** Delete removes
+  anything on a slide by id and says what it was; the old `delete_shape`
+  still works. Move repositions anything and resizes what is not rotated or
+  a group. Add takes a picture from a public web address.
+- The agent is told to copy and retheme an existing deck, never to rebuild
+  it with `create_deck`, and to look before describing or removing a
+  picture.
+- **Not possible, and said in the reply when it happens:** a crop does not
+  come across with a copied picture (Google reports it and will not let it
+  be set), so the whole picture arrives in the same frame. A picture cannot
+  be added from a computer or from an image file in Drive, only from a
+  public address or another deck. Word art cannot be restyled. `retheme`
+  does not add a built deck's classification mark or page numbers, and
+  leaves text sizes alone.
+- **Checked against Google itself**, on scratch decks made and deleted for
+  the purpose through the app's own connection: reading, copying, the theme
+  change (twice over, and with picture backgrounds), copying and adding
+  pictures, moving, resizing and deleting, and two real vision reads.
+  **Not checked:** the deck this was reported on, a deck imported from
+  PowerPoint, and a very large deck.
+
 ### v5.42.1 · build 329 — 2026-11-20
 **The setup guide offers every AI provider**
 
