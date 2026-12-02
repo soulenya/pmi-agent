@@ -254,8 +254,14 @@ async def run_budget_daily(db: AsyncSession) -> dict:
                         except Exception:  # noqa: BLE001
                             logger.info("Budget daily: folder scan failed for %s", f.id)
                     if budget.gmail_check_enabled:
-                        n = await bfs.gmail_check_budget(db, budget)
-                        summary["gmail_suggestions"] = summary.get("gmail_suggestions", 0) + n
+                        # Nobody is waiting on this pass, so it reads further
+                        # than a "Check now" click does after days away.
+                        found = await bfs.gmail_check_budget(
+                            db, budget, max_reads=bfs.GMAIL_READS_PER_CHECK * 5
+                        )
+                        summary["gmail_suggestions"] = (
+                            summary.get("gmail_suggestions", 0) + found["suggested"]
+                        )
                 except Exception:  # noqa: BLE001
                     logger.exception("Budget daily: automations failed for %s", budget.id)
         except Exception:  # noqa: BLE001 — one budget must not block the rest

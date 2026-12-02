@@ -739,14 +739,18 @@ async def gmail_scan(
     current_user: User = Depends(get_current_user),
 ) -> dict:
     """Look through the inbox for invoices right now, rather than waiting for
-    the daily pass. Findings are suggestions; nothing is filed or logged."""
+    the daily pass. Findings are suggestions; nothing is filed or logged.
+
+    ``more`` says the check stopped at its limit and another call carries on;
+    ``unread`` says it stopped at an email it could not read and will retry.
+    """
     budget = await _get_owned(db, budget_id, current_user.id)
     try:
         found = await budget_folder_service.gmail_check_budget(db, budget)
     except BudgetFolderError as exc:
         raise HTTPException(400, str(exc))
     await db.commit()
-    return {"suggested": found}
+    return found
 
 
 @router.post("/{budget_id}/invoices/upload", status_code=201)

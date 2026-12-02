@@ -33,7 +33,7 @@ import {
 import type { Source } from "@/api/tasks";
 import { BudgetLedgerTable, BudgetSummaryCards } from "@/components/budgets/BudgetLedger";
 import { BudgetEstimate } from "@/components/budgets/BudgetEstimate";
-import { InvoiceIntake } from "@/components/budgets/InvoiceIntake";
+import { InvoiceDropArea, InvoiceIntake } from "@/components/budgets/InvoiceIntake";
 import { cn } from "@/lib/utils";
 
 /** Pulls the file id out of a pasted Drive link, or accepts a bare id. */
@@ -174,6 +174,28 @@ function BudgetLedgerPanel({
   const viaTwin = source === "hub" && local.twin !== null && !local.twin.external_readonly;
   const canEditLedger =
     data.is_mine && !data.external_readonly && (source !== "hub" || viaTwin);
+  // The owner's own writable copy of the sheet, which is what invoices are
+  // read against. Anyone else, or a sheet made elsewhere, has none.
+  const intakeTwin =
+    data.is_mine && local.twin && !local.twin.external_readonly ? local.twin : null;
+
+  const ledger = (
+    <>
+      <BudgetEstimate
+        budget={viaTwin && local.twin ? local.twin : data}
+        canEdit={canEditLedger}
+        source={viaTwin ? "local" : source}
+        onChanged={viaTwin ? () => void local.settle() : onChanged}
+      />
+
+      <BudgetLedgerTable
+        budget={viaTwin && local.twin ? local.twin : data}
+        canEdit={canEditLedger}
+        source={viaTwin ? "local" : source}
+        onChanged={viaTwin ? () => void local.settle() : onChanged}
+      />
+    </>
+  );
 
   return (
     <div className="space-y-4 border-t border-slate-200 p-4 dark:border-slate-700">
@@ -302,31 +324,31 @@ function BudgetLedgerPanel({
         </div>
       )}
 
-      <BudgetEstimate
-        budget={viaTwin && local.twin ? local.twin : data}
-        canEdit={canEditLedger}
-        source={viaTwin ? "local" : source}
-        onChanged={viaTwin ? () => void local.settle() : onChanged}
-      />
-
-      <BudgetLedgerTable
-        budget={viaTwin && local.twin ? local.twin : data}
-        canEdit={canEditLedger}
-        source={viaTwin ? "local" : source}
-        onChanged={viaTwin ? () => void local.settle() : onChanged}
-      />
-
-      {data.is_mine && (
-        <ProjectInvoiceIntake local={local} />
+      {intakeTwin ? (
+        // The ledger sits inside the drop area, so an invoice can be dropped
+        // onto the list of entries as well as onto the panel below it.
+        <InvoiceDropArea
+          budget={intakeTwin}
+          onChanged={() => void local.settle()}
+          className="space-y-4"
+        >
+          {ledger}
+          <InvoiceIntake budget={intakeTwin} onChanged={() => void local.settle()} />
+        </InvoiceDropArea>
+      ) : (
+        <>
+          {ledger}
+          {data.is_mine && <NoInvoiceIntake local={local} />}
+        </>
       )}
     </div>
   );
 }
 
 /**
- * Getting invoices onto a project budget, through the local twin.
+ * Why invoices cannot be collected onto this project budget from here.
  */
-function ProjectInvoiceIntake({ local }: { local: ReturnType<typeof useLocalTwin> }) {
+function NoInvoiceIntake({ local }: { local: ReturnType<typeof useLocalTwin> }) {
   if (local.loading || !local.fileId) return null;
   if (!local.twin) {
     return (
@@ -336,18 +358,11 @@ function ProjectInvoiceIntake({ local }: { local: ReturnType<typeof useLocalTwin
       </p>
     );
   }
-  if (local.twin.external_readonly) {
-    return (
-      <p className="text-xs text-slate-500 dark:text-slate-400">
-        This is a linked external sheet — Little Gerry can read it but not write to it,
-        so invoices cannot be logged onto it here.
-      </p>
-    );
-  }
   return (
-    <div className="space-y-4">
-      <InvoiceIntake budget={local.twin} onChanged={() => void local.settle()} />
-    </div>
+    <p className="text-xs text-slate-500 dark:text-slate-400">
+      This is a linked external sheet — Little Gerry can read it but not write to it,
+      so invoices cannot be logged onto it here.
+    </p>
   );
 }
 

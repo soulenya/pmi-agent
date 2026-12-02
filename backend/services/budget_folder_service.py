@@ -21,7 +21,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +49,33 @@ _SCANNABLE_MIMES = {
     "text/plain",
 }
 
+_MIME_BY_EXTENSION = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".csv": "text/csv",
+    ".txt": "text/plain",
+}
+
+
+def _document_mime(name: str, mime: str) -> str:
+    """The type to read a document as.
+
+    Mail systems send PDFs as ``application/octet-stream`` and Windows hands a
+    browser a CSV as ``application/vnd.ms-excel``, so when the stated type is
+    not one that can be read, the file's name decides.
+    """
+    mime = (mime or "").split(";")[0].strip().lower()
+    if mime in _SCANNABLE_MIMES:
+        return mime
+    dot = (name or "").rfind(".")
+    return _MIME_BY_EXTENSION.get((name or "")[dot:].lower(), mime) if dot != -1 else mime
+
 _EXTRACT_SYSTEM = (
     "You are Little Gerry, extracting billing data from a document for a "
     "personal budget ledger. Be precise; never invent values."
@@ -72,6 +99,12 @@ _EXTRACT_INSTRUCTIONS = (
 
 class BudgetFolderError(Exception):
     """User-facing folder-linking/scanning failure."""
+
+
+class _ReaderUnavailable(Exception):
+    """A document could not be fetched, or the model that reads it could not
+    be reached: nothing is known about the document, as opposed to it having
+    been read and found to hold no figures."""
 
 
 async def _run(fn):
@@ -197,13 +230,23 @@ async def _get_text_smart(db: AsyncSession, data: bytes, name: str, mime: str) -
         return ""
 
 
-async def _llm_extract(db: AsyncSession, text: str, categories: list[str]) -> dict:
+async def _llm_extract(
+    db: AsyncSession, text: str, categories: list[str], *, strict: bool = False
+) -> dict:
+    """Vendor, date, amount and category out of a document's text.
+
+    A model that cannot be reached gives ``{}``, the same as a document with
+    nothing in it. ``strict`` raises ``_ReaderUnavailable`` instead, for a
+    caller that will come back to the document later.
+    """
     from services.llm.router import get_llm_client
 
     try:
         client = await get_llm_client(db, task="daily_assistant")
     except Exception as exc:  # noqa: BLE001
         logger.info("Folder scan: LLM unavailable (%s)", exc)
+        if strict:
+            raise _ReaderUnavailable(str(exc)) from exc
         return {}
     prompt = (
         _EXTRACT_INSTRUCTIONS
@@ -222,6 +265,8 @@ async def _llm_extract(db: AsyncSession, text: str, categories: list[str]) -> di
         )
     except Exception as exc:  # noqa: BLE001
         logger.info("Folder scan: LLM call failed (%s)", exc)
+        if strict:
+            raise _ReaderUnavailable(str(exc)) from exc
         return {}
     return _extract_json(chunk.content)
 
@@ -559,7 +604,7 @@ async def _intake_document(
     source_url: str | None,
 ) -> dict:
     """Extract one document's figures and propose them, whatever brought it."""
-    mime = (mime or "").split(";")[0].strip().lower()
+    mime = _document_mime(name, mime)
     if mime not in _SCANNABLE_MIMES:
         raise BudgetFolderError(
             "That file can't be read. Use a PDF, an image, or a CSV."
@@ -614,7 +659,24 @@ async def _intake_document(
 
 # ── Gmail invoice check (per-budget, suggest-first) ──────────────────────
 
-_GMAIL_QUERY = 'newer_than:2d has:attachment (invoice OR receipt OR bill OR "amount due")'
+_GMAIL_TERMS = 'has:attachment (invoice OR receipt OR bill OR "amount due")'
+# How far back the first check reaches, and the furthest any check will.
+_GMAIL_LOOKBACK_DAYS = 30
+# A finished check is taken to have covered the inbox up to an hour before it
+# ran, so mail that Gmail was still indexing is seen by the next one.
+_GMAIL_OVERLAP = timedelta(hours=1)
+_GMAIL_MAX_MESSAGES = 300
+# Attachments opened per check: each is a download and a model call. A check
+# stops before the email that would start past this and the next one resumes
+# there. Must stay above _GMAIL_MAX_PER_EMAIL, or a resumed check could spend
+# itself re-reading one email and never reach the next.
+GMAIL_READS_PER_CHECK = 8
+_GMAIL_MAX_PER_EMAIL = 5
+# A check stops at an email it cannot read, to come back to it. The check that
+# would be this many in a row to stop that way goes on instead, judging what it
+# cannot read by the email's text alone, so one bad file or a model that stays
+# down cannot hold the inbox up for good.
+_GMAIL_STUCK_TRIES = 3
 
 # Filenames mail clients give to embedded signature logos / pasted screenshots
 # (Outlook: image001.png, ~WRD0001.jpg; Gmail: image.png; Apple: Outlook-xxxx.png).
@@ -623,6 +685,7 @@ _SIGNATURE_IMAGE_RE = re.compile(
     re.IGNORECASE,
 )
 _IMAGE_MIMES = ("image/png", "image/jpeg", "image/jpg")
+_GMAIL_MIMES = ("application/pdf", *_IMAGE_MIMES, "text/csv")
 
 
 def _looks_like_signature_image(att: dict) -> bool:
@@ -631,28 +694,125 @@ def _looks_like_signature_image(att: dict) -> bool:
     return bool(_SIGNATURE_IMAGE_RE.match((att.get("filename") or "").strip()))
 
 
-async def gmail_check_budget(db: AsyncSession, budget: Budget) -> int:
-    """Look for fresh invoice-ish emails and suggest them for this budget.
+def _positive_amount(value) -> float | None:
+    try:
+        amount = float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+    return amount if amount is not None and amount > 0 else None
+
+
+async def _gmail_check_state(db: AsyncSession, budget: Budget):
+    """(row, state) of how far this budget's inbox check has read.
+
+    ``through`` is the time up to which every email has been dealt with, and
+    ``tries`` how many checks in a row have stopped at one they could not read.
+    """
+    from models.db.settings import SystemSetting
+
+    row = (
+        await db.execute(
+            select(SystemSetting).where(SystemSetting.key == f"budgets.gmail_check.{budget.id}")
+        )
+    ).scalar_one_or_none()
+    return row, dict(row.value) if row is not None and isinstance(row.value, dict) else {}
+
+
+async def _save_gmail_check_state(db: AsyncSession, budget: Budget, row, state: dict) -> None:
+    from models.db.settings import SystemSetting
+
+    if row is None:
+        db.add(SystemSetting(key=f"budgets.gmail_check.{budget.id}", value=state))
+    else:
+        row.value = state
+    await db.flush()
+
+
+async def _gmail_suggested(db: AsyncSession, budget: Budget, *where) -> bool:
+    return (
+        await db.execute(
+            select(AssistantSuggestion.id)
+            .where(
+                AssistantSuggestion.user_id == budget.user_id,
+                AssistantSuggestion.kind == "gmail_invoice",
+                *where,
+            )
+            .limit(1)
+        )
+    ).first() is not None
+
+
+async def _read_gmail_attachment(
+    db: AsyncSession, msg_id: str, att: dict, mime: str, categories: list[str]
+) -> dict:
+    """What the attachment itself says: vendor, date, amount and category.
+
+    ``{}`` when it was read and holds nothing of the kind. Raises
+    ``_ReaderUnavailable`` when it could not be fetched or the model could not
+    be reached, so the caller can tell "not an invoice" from "not read".
+    """
+    from services import google_service as gs
+
+    try:
+        data = await _run(lambda: gs.gmail_get_attachment(msg_id, att["attachment_id"]))
+    except Exception as exc:  # noqa: BLE001
+        raise _ReaderUnavailable(str(exc)) from exc
+    text = await _get_text_smart(db, data, att["filename"], mime) if data else ""
+    if not text.strip():
+        return {}
+    return await _llm_extract(db, text, categories, strict=True)
+
+
+async def gmail_check_budget(
+    db: AsyncSession, budget: Budget, *, max_reads: int = GMAIL_READS_PER_CHECK
+) -> dict:
+    """Look through the mail that arrived since the last check and suggest the
+    invoices in it for this budget.
 
     Accepting a ``gmail_invoice`` suggestion files the attachment into the
     budget's linked invoice folder (when one exists) and adds the ledger
-    entry. Returns the number of new suggestions.
+    entry. Returns ``{"suggested", "more", "unread"}``: the number of new
+    suggestions, whether the check stopped at its limit with mail still to go
+    through, and whether it stopped at an email it could not read.
 
-    Kept quiet on purpose: embedded signature images are ignored, an image is
-    only proposed when the email states an amount, nothing is proposed when
-    accepting could do nothing (no amount AND no invoice folder), and the
-    dedup key is the *thread* + filename so a reply in the same conversation
-    does not resurface an attachment that was already reviewed."""
+    Each check carries on from where the last one got to, however long ago
+    that was, so mail that arrived while the app was closed is still seen.
+    Emails are taken oldest first and each is dealt with whole, so a check
+    that stops early leaves nothing half done behind the point it resumes at.
+
+    The amount, date, vendor and category are read off the attachment, the way
+    an uploaded invoice is read: most invoice emails say "please find
+    attached" and never state the figure. The email's own text is the
+    fallback when the attachment gives none.
+
+    Kept quiet on purpose: embedded signature images are ignored, nothing is
+    proposed when accepting could do nothing (no amount AND no invoice
+    folder), and the dedup key is the *thread* + filename so a reply in the
+    same conversation does not resurface an attachment that was already
+    reviewed."""
     from services import google_service as gs
     from services.invoice_service import parse_amount
 
     if not gs.get_credentials():
-        return 0
+        raise BudgetFolderError("Google Workspace is not connected — connect it in Settings first.")
+
+    now = datetime.now(timezone.utc)
+    row, state = await _gmail_check_state(db, budget)
+    start = now - timedelta(days=_GMAIL_LOOKBACK_DAYS)
     try:
-        messages = await _run(lambda: gs.gmail_search(_GMAIL_QUERY, max_results=10))
-    except Exception:  # noqa: BLE001
-        logger.info("Gmail budget check: search failed for %s", budget.id)
-        return 0
+        start = max(start, datetime.fromisoformat(str(state["through"])))
+    except (KeyError, ValueError, TypeError):
+        pass
+    # A second early, so the email the last check ended on is listed again
+    # rather than trusted to fall on the right side of a rounded boundary.
+    query = f"after:{int(start.timestamp()) - 1} {_GMAIL_TERMS}"
+    try:
+        # Newest first; past the limit it is the oldest that go unlisted.
+        listed = await _run(
+            lambda: gs.gmail_list_message_ids(query, max_results=_GMAIL_MAX_MESSAGES)
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise BudgetFolderError(f"The inbox could not be searched: {str(exc)[:200]}") from exc
 
     folder = (
         await db.execute(
@@ -661,75 +821,135 @@ async def gmail_check_budget(db: AsyncSession, budget: Budget) -> int:
             .order_by(BudgetFolder.created_at)
         )
     ).scalars().first()
+    categories = [c["name"] for c in (budget.cached_categories or []) if c.get("name")]
 
     created = 0
-    for m in messages:
-        msg_id = m.get("id") or m.get("message_id")
-        if not msg_id:
-            continue
-        thread_id = str(m.get("thread_id") or "").strip() or msg_id
+    reads = 0
+    more = False
+    stopped = False
+    patient = int(state.get("tries") or 0) + 1 < _GMAIL_STUCK_TRIES
+    # Everything received up to here has been dealt with.
+    through = start
+    # An email newer than where this check began has been dealt with, so
+    # stopping now still leaves the next check further on than this one.
+    advanced = False
+
+    for ref in reversed(listed):  # oldest first
+        msg_id = ref["id"]
         # Rows created before thread-keying are keyed by message id; never
         # re-propose a message that already has a suggestion in any status.
-        already = (
-            await db.execute(
-                select(AssistantSuggestion.id).where(
-                    AssistantSuggestion.user_id == budget.user_id,
-                    AssistantSuggestion.kind == "gmail_invoice",
-                    AssistantSuggestion.payload["budget_id"].astext == str(budget.id),
-                    AssistantSuggestion.payload["message_id"].astext == str(msg_id),
-                ).limit(1)
-            )
-        ).first()
-        if already is not None:
+        if await _gmail_suggested(
+            db,
+            budget,
+            AssistantSuggestion.payload["budget_id"].astext == str(budget.id),
+            AssistantSuggestion.payload["message_id"].astext == str(msg_id),
+        ):
             continue
         try:
-            atts = await _run(lambda mid=msg_id: gs.gmail_get_attachments(mid))
-        except Exception:  # noqa: BLE001
+            meta = await _run(lambda mid=msg_id: gs.gmail_get_message(mid))
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Gmail budget check: could not open %s (%s)", msg_id, exc)
+            if patient:
+                stopped = True
+                break
             continue
-        usable = [
-            a for a in atts
-            if (a.get("mime_type") or "").split(";")[0].strip().lower()
-            in ("application/pdf", *_IMAGE_MIMES, "text/csv")
-            and not _looks_like_signature_image(a)
+        received = (
+            datetime.fromtimestamp(meta["received_ms"] / 1000, timezone.utc)
+            if meta.get("received_ms")
+            else through
+        )
+        wanted = []
+        for att in meta.get("attachments") or []:
+            mime = _document_mime(att.get("filename") or "", att.get("mime_type") or "")
+            if mime in _GMAIL_MIMES and not _looks_like_signature_image(att):
+                wanted.append((att, mime))
+        wanted = wanted[:_GMAIL_MAX_PER_EMAIL]
+        thread_id = str(meta.get("thread_id") or ref.get("thread_id") or "").strip() or msg_id
+        fresh = [
+            (att, mime)
+            for att, mime in wanted
+            if not await _gmail_suggested(
+                db,
+                budget,
+                AssistantSuggestion.source_id == f"gmailinv:{thread_id}:{att['filename']}"[:255],
+            )
         ]
-        if not usable:
+        if not fresh:
+            through = max(through, received)
+            advanced = advanced or received > start + timedelta(seconds=1)
             continue
-        meta = None
-        for att in usable[:2]:
-            if meta is None:
-                try:
-                    meta = await _run(lambda mid=msg_id: gs.gmail_get_message(mid))
-                except Exception:  # noqa: BLE001
-                    meta = {}
-            amount = parse_amount(f"{meta.get('subject', '')}\n{meta.get('body', '')}")
-            mime = (att.get("mime_type") or "").split(";")[0].strip().lower()
+        just_before = received - timedelta(milliseconds=1)
+        if reads >= max_reads and advanced:
+            more = True
+            through = min(through, just_before)
+            break
+
+        email_amount = parse_amount(f"{meta.get('subject', '')}\n{meta.get('body', '')}")
+        readings: list[tuple[dict, str, dict]] = []
+        unreadable = False
+        for att, mime in fresh:
+            reads += 1
+            try:
+                read = await _read_gmail_attachment(db, msg_id, att, mime, categories)
+            except _ReaderUnavailable as exc:
+                logger.info(
+                    "Gmail budget check: could not read %s in %s (%s)", att["filename"], msg_id, exc
+                )
+                read = {}
+                unreadable = True
+            readings.append((att, mime, read))
+        if unreadable and patient:
+            stopped = True
+            through = min(through, just_before)
+            break
+
+        # The figure in the email speaks for one attachment at most, and for
+        # none when an attachment states its own or one was proposed before.
+        spare = email_amount
+        if len(fresh) < len(wanted) or any(
+            _positive_amount(read.get("amount")) for _, _, read in readings
+        ):
+            spare = None
+
+        sender = (meta.get("from", "").split("<")[0] or "").strip().strip('"')
+        action = (
+            f'filed to "{folder.folder_name}" and logged' if folder is not None else "logged"
+        )
+        for att, mime, read in readings:
+            amount = _positive_amount(read.get("amount"))
+            from_email = amount is None and spare is not None
+            if from_email:
+                amount, spare = spare, None
             if amount is None and (folder is None or mime in _IMAGE_MIMES):
                 # Nothing accept could do (no entry, nowhere to file) — or an
-                # image the email never puts a figure on. Not worth a click.
+                # image that nothing puts a figure on. Not worth a click.
                 continue
-            sender = (meta.get("from", "").split("<")[0] or "").strip().strip('"')
-            action = (
-                f'filed to "{folder.folder_name}" and logged'
-                if folder is not None else "logged"
-            )
+            vendor = str(read.get("vendor") or "").strip()
+            if amount is None:
+                caveat = "No amount could be read from the attachment or the email; only the file is filed."
+            elif from_email:
+                caveat = "The amount is the one stated in the email, not read from the attachment."
+            else:
+                caveat = ""
             s = await _suggest_entry(
                 db,
                 budget,
                 source_id=f"gmailinv:{thread_id}:{att['filename']}",
                 title=(
-                    f'Invoice from {sender or "email"}: '
+                    f'Invoice from {sender or vendor or "email"}: '
                     + (f"{_fmt(amount, budget.currency)} " if amount is not None else "")
                     + f'→ budget "{budget.title}"?'
                 ),
                 summary=(
                     f'"{att["filename"]}" from "{meta.get("subject", "")[:80]}" — accepting means it is {action}. '
-                    + ("" if amount is not None else "No amount could be read from the email; only the file is filed.")
-                ),
+                    + caveat
+                ).strip(),
                 entry={
-                    "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-                    "description": f"{sender or 'Email'} invoice — {att['filename']}"[:300],
+                    "date": str(read.get("date") or "")
+                    or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                    "description": f"{vendor or sender or 'Email'} invoice — {att['filename']}"[:300],
                     "amount": amount,
-                    "category": "",
+                    "category": str(read.get("category") or "").strip(),
                     "note": f"From email: {meta.get('subject', '')[:120]}",
                 },
                 source_url=None,
@@ -743,4 +963,18 @@ async def gmail_check_budget(db: AsyncSession, budget: Budget) -> int:
             )
             if s is not None:
                 created += 1
-    return created
+        through = max(through, received)
+        advanced = advanced or received > start + timedelta(seconds=1)
+    else:
+        through = max(through, now - _GMAIL_OVERLAP)
+
+    await _save_gmail_check_state(
+        db,
+        budget,
+        row,
+        {
+            "through": through.isoformat(),
+            "tries": int(state.get("tries") or 0) + 1 if stopped else 0,
+        },
+    )
+    return {"suggested": created, "more": more, "unread": stopped}

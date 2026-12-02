@@ -531,12 +531,21 @@ export async function scanBudgetFolder(
   return data;
 }
 
+export interface GmailScanResult {
+  suggested: number;
+  /** The check stopped at its limit; another call carries on from there. */
+  more: boolean;
+  /** It stopped at an email it could not read, and will try that one again. */
+  unread: boolean;
+}
+
 /**
- * Look through the inbox for invoices now, instead of waiting for the daily
- * pass. No source argument: reading mail needs this computer's Google account.
+ * Look through the mail that has arrived since the last check, instead of
+ * waiting for the daily pass. No source argument: reading mail needs this
+ * computer's Google account.
  */
-export async function gmailScanBudget(id: string): Promise<{ suggested: number }> {
-  const { data } = await apiClient.post<{ suggested: number }>(`/budgets/${id}/gmail-scan`);
+export async function gmailScanBudget(id: string): Promise<GmailScanResult> {
+  const { data } = await apiClient.post<GmailScanResult>(`/budgets/${id}/gmail-scan`);
   return data;
 }
 

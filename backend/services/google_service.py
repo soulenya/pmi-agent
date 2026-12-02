@@ -384,6 +384,29 @@ def gmail_search(query: str, max_results: int = 10) -> list[dict]:
     return out
 
 
+def gmail_list_message_ids(query: str, max_results: int = 200) -> list[dict]:
+    """Every message matching ``query``, newest first, as ``{id, thread_id}``.
+
+    Ids only, so a wide search costs one call per hundred messages rather
+    than one per message as ``gmail_search`` does.
+    """
+    svc = _build("gmail", "v1")
+    out: list[dict] = []
+    token = None
+    while len(out) < max_results:
+        resp = svc.users().messages().list(
+            userId="me", q=query, maxResults=min(100, max_results - len(out)), pageToken=token,
+        ).execute()
+        out += [
+            {"id": m["id"], "thread_id": m.get("threadId", "")}
+            for m in resp.get("messages", [])
+        ]
+        token = resp.get("nextPageToken")
+        if not token:
+            break
+    return out
+
+
 def gmail_get_message(message_id: str) -> dict:
     svc = _build("gmail", "v1")
     m = svc.users().messages().get(userId="me", id=message_id, format="full").execute()
@@ -392,6 +415,8 @@ def gmail_get_message(message_id: str) -> dict:
     return {
         "id": message_id,
         "thread_id": m.get("threadId", ""),
+        # When Gmail received it, which is what a search's ``after:`` compares.
+        "received_ms": int(m.get("internalDate") or 0),
         "from": headers.get("From", ""),
         "to": headers.get("To", ""),
         "cc": headers.get("Cc", ""),

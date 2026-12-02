@@ -42,7 +42,7 @@ import {
   money,
 } from "@/components/budgets/BudgetLedger";
 import { BudgetEstimate } from "@/components/budgets/BudgetEstimate";
-import { InvoiceIntake } from "@/components/budgets/InvoiceIntake";
+import { InvoiceDropArea, InvoiceIntake } from "@/components/budgets/InvoiceIntake";
 import { pushBudgetsToHub } from "@/api/hub";
 import { useHubRemote } from "@/hooks/useAllWork";
 import { useIsPhone } from "@/hooks/useViewport";
@@ -356,6 +356,20 @@ function BudgetDetailView({
     push("info", `Budget unlinked. The sheet is still on Drive: ${res.sheet_kept_at}`);
   };
 
+  const ledger = (
+    <>
+      {/* Cross-budget references + Odoo cross-check */}
+      <ReferencesSection budget={budget} onChanged={onChanged} />
+      {hasFeature("erp") && <OdooCompareSection budget={budget} />}
+
+      {/* The plan before the money — a contract or R&D cost estimate */}
+      <BudgetEstimate budget={budget} canEdit={!readonly} onChanged={onChanged} />
+
+      {/* Categories, ledger and the add-entry row */}
+      <BudgetLedgerTable budget={budget} canEdit={!readonly} onChanged={onChanged} />
+    </>
+  );
+
   return (
     <div className="space-y-6 pb-8">
       {/* Header */}
@@ -431,18 +445,17 @@ function BudgetDetailView({
         </section>
       )}
 
-      {/* Finding invoices, and reviewing what turned up */}
-      {!readonly && hasFeature("invoices") && <InvoiceIntake budget={budget} onChanged={onChanged} />}
-
-      {/* Cross-budget references + Odoo cross-check */}
-      <ReferencesSection budget={budget} onChanged={onChanged} />
-      {hasFeature("erp") && <OdooCompareSection budget={budget} />}
-
-      {/* The plan before the money — a contract or R&D cost estimate */}
-      <BudgetEstimate budget={budget} canEdit={!readonly} onChanged={onChanged} />
-
-      {/* Categories, ledger and the add-entry row */}
-      <BudgetLedgerTable budget={budget} canEdit={!readonly} onChanged={onChanged} />
+      {!readonly && hasFeature("invoices") ? (
+        // Finding invoices, and reviewing what turned up. The ledger sits
+        // inside the drop area, so an invoice can be dropped onto the list of
+        // entries as well as onto the panel.
+        <InvoiceDropArea budget={budget} onChanged={onChanged} className="space-y-6">
+          <InvoiceIntake budget={budget} onChanged={onChanged} />
+          {ledger}
+        </InvoiceDropArea>
+      ) : (
+        ledger
+      )}
     </div>
   );
 }

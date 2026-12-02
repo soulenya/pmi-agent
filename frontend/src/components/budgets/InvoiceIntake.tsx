@@ -2,7 +2,7 @@
  * Getting invoices into a budget, and reviewing what turned up.
  *
  * Four ways in — a watched Drive folder, the inbox, a file handed over by
- * hand or dropped onto the panel, and a file picked off Drive — and one way
+ * hand or dropped onto the budget, and a file picked off Drive — and one way
  * out: a list of what was found, which somebody has to accept before a
  * single figure reaches the sheet. Nothing here writes to the ledger on its
  * own, because a misread total that appears without asking is worse than no
@@ -24,7 +24,14 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useRef, useState, type DragEvent } from "react";
+import {
+  createContext,
+  useContext,
+  useRef,
+  useState,
+  type DragEvent,
+  type ReactNode,
+} from "react";
 
 import { acceptSuggestion, dismissSuggestion, listSuggestions } from "@/api/assistant";
 import {
@@ -64,6 +71,160 @@ function driveLinkIn(dt: DataTransfer): string | null {
 function detailOf(e: unknown): string | null {
   const d = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
   return typeof d === "string" ? d : null;
+}
+
+/** The most inbox checks one press of Check now runs before leaving the rest. */
+const MAX_INBOX_ROUNDS = 6;
+
+/**
+ * Reading a document somebody hands over — a file from this computer, or one
+ * on Drive — and putting what it says in the list to accept.
+ */
+function useInvoiceReader(budget: BudgetDetail, onChanged: () => void) {
+  const push = useToastStore((s) => s.push);
+  const qc = useQueryClient();
+  const [reading, setReading] = useState(0);
+
+  const readToast = (r: InvoiceUploadResult | DriveIntakeResult, where: string) => {
+    qc.invalidateQueries({ queryKey: ["budget-suggestions", budget.id] });
+    push(
+      r.duplicate ? "info" : "success",
+      r.duplicate
+        ? `${where} has already been read — it is waiting below, or was dealt with already.`
+        : `Read ${money(r.amount, budget.currency)}${r.vendor ? ` from ${r.vendor}` : ""} (${where}) — check it below before it goes on the sheet.`,
+    );
+  };
+
+  const upload = useMutation({
+    mutationFn: (file: File) => uploadBudgetInvoice(budget.id, file),
+    onSuccess: (r, file) => {
+      onChanged();
+      readToast(r, file.name);
+    },
+    onError: (e, file) =>
+      push("error", `${file.name}: ${detailOf(e) ?? "that file could not be read."}`),
+  });
+
+  /** One Drive file, by link or by pick. Reports; never throws. */
+  const readDrive = async (fileRef: string, folderRowId?: string) => {
+    setReading((n) => n + 1);
+    try {
+      const r = await intakeDriveInvoice(budget.id, fileRef, folderRowId);
+      onChanged();
+      readToast(r, r.name);
+      if (r.in_folder) {
+        qc.invalidateQueries({ queryKey: ["budget-folder-files", budget.id] });
+      }
+      return r;
+    } catch (e) {
+      push("error", detailOf(e) ?? "That Drive file could not be read.");
+      return null;
+    } finally {
+      setReading((n) => n - 1);
+    }
+  };
+
+  const readFiles = async (files: File[]) => {
+    setReading((n) => n + 1);
+    try {
+      // One at a time: each is an OCR and a model call.
+      for (const file of files) {
+        // eslint-disable-next-line no-await-in-loop
+        await upload.mutateAsync(file).catch(() => undefined);
+      }
+    } finally {
+      setReading((n) => n - 1);
+    }
+  };
+
+  return { busy: reading > 0 || upload.isPending, readFiles, readDrive };
+}
+
+type InvoiceReader = ReturnType<typeof useInvoiceReader>;
+
+const ReaderContext = createContext<InvoiceReader | null>(null);
+
+function useReader(): InvoiceReader {
+  const reader = useContext(ReaderContext);
+  if (!reader) throw new Error("InvoiceIntake has to be inside an InvoiceDropArea.");
+  return reader;
+}
+
+/**
+ * Everything inside takes an invoice or receipt dropped onto it: files from
+ * this computer, or a link dragged from Google Drive. The ledger goes inside
+ * along with <InvoiceIntake>, so a file can be dropped straight onto the list
+ * of entries it is meant to join. What is dropped is read and put in the list
+ * to accept, the same as a file chosen by hand.
+ */
+export function InvoiceDropArea({
+  budget,
+  onChanged,
+  className,
+  children,
+}: {
+  budget: BudgetDetail;
+  onChanged: () => void;
+  className?: string;
+  children: ReactNode;
+}) {
+  const push = useToastStore((s) => s.push);
+  const reader = useInvoiceReader(budget, onChanged);
+  const [dragging, setDragging] = useState(false);
+  // Text dragged from one field of the ledger to another is not an invoice.
+  const fromInside = useRef(false);
+
+  const carriesDocument = (e: DragEvent<HTMLElement>) =>
+    !fromInside.current &&
+    ["Files", "text/uri-list", "text/plain"].some((t) => e.dataTransfer.types.includes(t));
+
+  const onDrop = (e: DragEvent<HTMLElement>) => {
+    if (!carriesDocument(e)) return;
+    e.preventDefault();
+    setDragging(false);
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length > 0) {
+      void reader.readFiles(files);
+      return;
+    }
+    const link = driveLinkIn(e.dataTransfer);
+    if (link) void reader.readDrive(link);
+    else push("info", "Drop a PDF, image or CSV file, or a Google Drive link.");
+  };
+
+  return (
+    <ReaderContext.Provider value={reader}>
+      <div
+        className={cn("relative", className)}
+        onDragStart={() => {
+          fromInside.current = true;
+        }}
+        onDragEnd={() => {
+          fromInside.current = false;
+        }}
+        onDragOver={(e) => {
+          if (!carriesDocument(e)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+          if (!dragging) setDragging(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={onDrop}
+      >
+        {dragging && (
+          <div className="pointer-events-none absolute inset-0 z-10 rounded-xl bg-background/70 pt-6 ring-2 ring-inset ring-primary/40">
+            {/* Sticky, so it stays in view when the ledger is taller than the window. */}
+            <p className="sticky top-1/3 mx-auto flex w-fit items-center rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground shadow">
+              <Upload className="mr-2 h-4 w-4" /> Drop invoices or receipts here to read them
+            </p>
+          </div>
+        )}
+        {children}
+      </div>
+    </ReaderContext.Provider>
+  );
 }
 
 const FILE_STATUS: Record<NonNullable<FolderFile["status"]>, { label: string; cls: string }> = {
@@ -176,13 +337,12 @@ function SourcesPanel({
 }) {
   const push = useToastStore((s) => s.push);
   const qc = useQueryClient();
+  const reader = useReader();
   const [linkingKind, setLinkingKind] = useState<"invoice" | "receipt" | null>(null);
   const [ref, setRef] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [openFolder, setOpenFolder] = useState<string | null>(null);
   const [driveRef, setDriveRef] = useState("");
-  const [dragging, setDragging] = useState(false);
-  const [reading, setReading] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const scan = async (folderRowId: string, name: string) => {
@@ -249,105 +409,39 @@ function SourcesPanel({
   });
 
   const gmailNow = useMutation({
-    mutationFn: () => gmailScanBudget(budget.id),
+    // One press goes through everything since the last check. The server
+    // takes it a few attachments at a time so that no single request runs long.
+    mutationFn: async () => {
+      let last = await gmailScanBudget(budget.id);
+      let suggested = last.suggested;
+      for (let round = 1; last.more && round < MAX_INBOX_ROUNDS; round += 1) {
+        qc.invalidateQueries({ queryKey: ["budget-suggestions", budget.id] });
+        // eslint-disable-next-line no-await-in-loop
+        last = await gmailScanBudget(budget.id);
+        suggested += last.suggested;
+      }
+      return { ...last, suggested };
+    },
     onSuccess: (r) => {
       onChanged();
-      push(
-        r.suggested ? "success" : "info",
-        r.suggested
-          ? `Found ${r.suggested} invoice${r.suggested === 1 ? "" : "s"} in the inbox to review below.`
-          : "No new invoices in the last couple of days.",
-      );
+      const found = r.suggested
+        ? `Found ${r.suggested} invoice${r.suggested === 1 ? "" : "s"} in the inbox to review below.`
+        : "No new invoices in the inbox since the last check.";
+      const rest = r.more
+        ? " There is more mail to go through — check again to carry on."
+        : r.unread
+          ? " Some mail could not be read just now and will be tried again on the next check."
+          : "";
+      push(r.suggested ? "success" : "info", found + rest);
     },
     onError: (e) => push("error", detailOf(e) ?? "The inbox could not be checked."),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["budget-suggestions", budget.id] }),
   });
 
-  const readToast = (r: InvoiceUploadResult | DriveIntakeResult, where: string) => {
-    qc.invalidateQueries({ queryKey: ["budget-suggestions", budget.id] });
-    push(
-      r.duplicate ? "info" : "success",
-      r.duplicate
-        ? `${where} has already been read — it is waiting below, or was dealt with already.`
-        : `Read ${money(r.amount, budget.currency)}${r.vendor ? ` from ${r.vendor}` : ""} (${where}) — check it below before it goes on the sheet.`,
-    );
-  };
-
-  const upload = useMutation({
-    mutationFn: (file: File) => uploadBudgetInvoice(budget.id, file),
-    onSuccess: (r, file) => {
-      onChanged();
-      readToast(r, file.name);
-    },
-    onError: (e) => push("error", detailOf(e) ?? "That file could not be read."),
-  });
-
-  /** One Drive file, by link or by pick. Reports; never throws. */
-  const readDrive = async (fileRef: string, folderRowId?: string) => {
-    setReading((n) => n + 1);
-    try {
-      const r = await intakeDriveInvoice(budget.id, fileRef, folderRowId);
-      onChanged();
-      readToast(r, r.name);
-      if (r.in_folder) {
-        qc.invalidateQueries({ queryKey: ["budget-folder-files", budget.id] });
-      }
-      return r;
-    } catch (e) {
-      push("error", detailOf(e) ?? "That Drive file could not be read.");
-      return null;
-    } finally {
-      setReading((n) => n - 1);
-    }
-  };
-
-  const readFiles = async (files: File[]) => {
-    setReading((n) => n + 1);
-    try {
-      // One at a time: each is an OCR and a model call.
-      for (const file of files) {
-        // eslint-disable-next-line no-await-in-loop
-        await upload.mutateAsync(file).catch(() => undefined);
-      }
-    } finally {
-      setReading((n) => n - 1);
-    }
-  };
-
-  const onDrop = (e: DragEvent<HTMLElement>) => {
-    e.preventDefault();
-    setDragging(false);
-    const files = Array.from(e.dataTransfer.files);
-    if (files.length > 0) {
-      void readFiles(files);
-      return;
-    }
-    const link = driveLinkIn(e.dataTransfer);
-    if (link) void readDrive(link);
-    else push("info", "Drop a PDF, image or CSV file, or a Google Drive link.");
-  };
-
-  const busy = reading > 0 || upload.isPending;
+  const busy = reader.busy;
 
   return (
-    <section
-      className={cn(
-        "relative space-y-3 rounded-xl border bg-card p-4",
-        dragging && "border-primary ring-2 ring-primary/30",
-      )}
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (!dragging) setDragging(true);
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
-      }}
-      onDrop={onDrop}
-    >
-      {dragging && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-xl bg-background/80 text-sm font-medium text-primary">
-          <Upload className="mr-2 h-4 w-4" /> Drop invoices here to read them
-        </div>
-      )}
+    <section className="space-y-3 rounded-xl border bg-card p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
           <FolderOpen className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
@@ -480,7 +574,7 @@ function SourcesPanel({
               </span>
               </div>
               {openFolder === f.id && (
-                <FolderFiles budget={budget} folder={f} onRead={readDrive} />
+                <FolderFiles budget={budget} folder={f} onRead={reader.readDrive} />
               )}
             </li>
           ))}
@@ -503,7 +597,7 @@ function SourcesPanel({
             onClick={() => gmailNow.mutate()}
             disabled={gmailNow.isPending}
             className="flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs hover:bg-accent disabled:opacity-60"
-            title="Look through the last couple of days of mail right now"
+            title="Look through the mail that has arrived since the last check (the last 30 days, the first time)"
           >
             {gmailNow.isPending ? (
               <Loader2 className="h-3 w-3 animate-spin" />
@@ -533,11 +627,11 @@ function SourcesPanel({
           <div className="flex items-start gap-3">
             <Upload className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
             <div>
-              <p className="text-sm font-medium">Add an invoice yourself</p>
+              <p className="text-sm font-medium">Add an invoice or receipt yourself</p>
               <p className="text-xs text-muted-foreground">
-                Drop files onto this panel, choose one from this computer, or paste a Google
-                Drive link. Each is read for its figures; a file from this computer is then
-                discarded, and a Drive file is left where it is.
+                Drop files onto the ledger or this panel, choose them from this computer, or
+                paste a Google Drive link. Each is read for its figures; a file from this
+                computer is then discarded, and a Drive file is left where it is.
               </p>
             </div>
           </div>
@@ -550,7 +644,7 @@ function SourcesPanel({
             onChange={(e) => {
               const files = Array.from(e.target.files ?? []);
               e.target.value = ""; // so the same file can be offered twice
-              if (files.length > 0) void readFiles(files);
+              if (files.length > 0) void reader.readFiles(files);
             }}
           />
           <button
@@ -573,7 +667,7 @@ function SourcesPanel({
             const link = driveRef.trim();
             if (!link) return;
             setDriveRef("");
-            void readDrive(link);
+            void reader.readDrive(link);
           }}
         >
           <input
@@ -740,6 +834,10 @@ function FoundInvoices({
   );
 }
 
+/**
+ * The panels for collecting invoices and accepting what was found. Rendered
+ * inside an <InvoiceDropArea>, which is what reads a dropped file.
+ */
 export function InvoiceIntake({
   budget,
   onChanged,
