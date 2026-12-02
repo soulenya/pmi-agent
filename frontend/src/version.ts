@@ -3,8 +3,8 @@
  * Increment BUILD_NUMBER and add an entry to CHANGELOG with every improvement.
  */
 
-export const BUILD_NUMBER = 330;
-export const BUILD_DATE = "2026-12-01";
+export const BUILD_NUMBER = 331;
+export const BUILD_DATE = "2026-12-02";
 
 export interface ChangelogEntry {
   build: number;
@@ -14,6 +14,17 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    build: 331,
+    date: "2026-12-02",
+    title: "The inbox check finds the invoices it was missing",
+    changes: [
+      "Fixed: on a budget, Check now and the daily inbox check kept finding nothing new. Gerry now opens each attachment and reads the vendor, the date and the total off it, so an email that only says \"invoice attached\" counts.",
+      "Each check carries on from where the last one stopped, however long ago that was. The first one goes back 30 days, so expect a longer list than usual the first time, some of which you may already have entered by hand.",
+      "You can drop invoices or receipts, or a link dragged from Google Drive, anywhere on a budget's ledger, not only on the panel underneath it. The file is read and then discarded; only its figures wait for you to accept.",
+      "If Google is not connected, the check now says so instead of saying there are no new invoices.",
+    ],
+  },
   {
     build: 330,
     date: "2026-12-01",

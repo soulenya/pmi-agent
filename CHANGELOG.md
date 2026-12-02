@@ -4,6 +4,63 @@
 
 ## Changelog
 
+### v5.43.1 · build 331 — 2026-12-02
+**Budgets: the inbox check finds the invoices it was missing, and invoices can be dropped onto the ledger**
+
+"Check now" and the daily pass on a budget kept offering nothing new. With
+no invoice folder linked the inbox check is the only scan there is, and it
+was passing over most real invoices.
+
+- **Fixed: the amount is read off the attachment** (`gmail_check_budget` in
+  `services/budget_folder_service.py`). The check took the amount from the
+  email's own text and, with no invoice folder linked, dropped any
+  attachment whose email stated none, which is most of them ("please find
+  attached"). Each attachment is now opened and read for its vendor, date,
+  total and category, the way an uploaded invoice is read. The figure in
+  the email's text is the fallback, for one attachment at most.
+- **Fixed: a check carries on from where the last one stopped.** It
+  searched the last two days only, so mail that arrived before a weekend,
+  or while the app was closed, was never seen. How far each budget's check
+  has read is kept in SystemSetting `budgets.gmail_check.<budget id>`;
+  emails are taken oldest first and each is dealt with whole. The first
+  check goes back 30 days.
+- **Fixed: up to five attachments per email** (it was two), and a PDF sent
+  as `application/octet-stream` is read: the type is taken from the file's
+  name when the stated one cannot be read (`_document_mime`). The same
+  lets a dropped CSV that Windows calls `application/vnd.ms-excel` through.
+- An email that cannot be fetched, or whose attachment cannot be read
+  because the model cannot be reached, stops the check, which comes back to
+  it. The third check in a row to stop that way goes on instead, so one bad
+  file cannot hold the inbox up.
+- A check opens a bounded number of attachments and answers
+  `{suggested, more, unread}`; `POST /budgets/{id}/gmail-scan` returns
+  that and **Check now** repeats while there is more. The daily pass reads
+  further in one go.
+- No Google connection, or a search that fails, is now an error on the
+  page. It used to read as "no new invoices".
+- `gmail_list_message_ids` (ids only, paged) and `received_ms` on
+  `gmail_get_message` in `services/google_service.py`.
+- **Dropping invoices and receipts onto the ledger.** Files could already
+  be dropped, but only onto the "Where invoices come from" card, which on a
+  project's Budget tab is below the ledger. `InvoiceDropArea`
+  (`components/budgets/InvoiceIntake.tsx`) now wraps the ledger, the card
+  and the list of found invoices, on the project Budget tab and on the
+  Budgets page: files from this computer, or a link dragged from Drive,
+  dropped anywhere on them are read and listed to accept. A drag that
+  starts inside the ledger is ignored. A file that cannot be read is named
+  in the message.
+- A dropped file is still read and discarded: only its figures are kept,
+  as an entry to accept. It is not saved to Drive.
+- **The first check after this update lists a month of mail at once**, some
+  of which may already be in the ledger by hand. Invoices the company sent
+  and payroll summaries are offered too, to dismiss.
+- Not changed: the Drive folder scan, which does not look in subfolders,
+  stops at 200 files and does not retry a file that failed.
+- Run against a real inbox in a transaction that was rolled back: 17
+  invoices from the last 30 days that had never been offered, and nothing
+  on a second check. The drop was exercised with the real components
+  against a stubbed network, not in the installed app.
+
 ### v5.43.0 · build 330 — 2026-12-01
 **Decks: Gerry sees the pictures, removes anything, copies pictures between decks, and changes the theme without rebuilding**
 
