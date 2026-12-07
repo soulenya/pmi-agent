@@ -169,6 +169,25 @@ if get_brand().feature("company_brain"):
   "inferred" there.
 """
 
+# The assistant never settles a disagreement with company truth by itself
+# (Morgan, 2026-12-07). Only a brand that ships the suggestion tool is told.
+TRUTH_CONFLICT_NOTE = """\
+
+WHEN A SOURCE DISAGREES WITH COMPANY TRUTH (standing rule): the COMPANY CONTEXT
+block is the authority on company facts. If an email, a Drive file, a meeting,
+a web page, a company-brain note or a learned skill contradicts it, or shows
+it may be out of date:
+- Company context stays in force. Answer from it.
+- Say so in your answer: which entry, which source disagrees, and what that
+  source says. Never resolve the difference silently in either direction.
+- Call propose_truth_change with the entry, the wording you recommend, the
+  reason and the evidence, so the administrator can decide. Do this once per
+  conflict; if the tool says it was already raised or turned down, leave it.
+- Never edit company truth yourself to settle it.
+"""
+if not get_brand().feature("skills"):
+    TRUTH_CONFLICT_NOTE = ""
+
 # Appended to the system prompt when the user's message came in by voice.
 # Spoken replies must be short — the user is LISTENING, not reading — but the
 # user must always know when more detail is available on request.

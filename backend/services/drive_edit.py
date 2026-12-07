@@ -178,6 +178,71 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+async def raise_truth_review(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    meta: dict,
+    file_id: str,
+    *,
+    mode: str,
+    summary: str,
+    before: str,
+    after: str,
+    conversation_id: uuid.UUID | str | None = None,
+    via: str = "assistant",
+):
+    """Put a change that is now live in a company-truth file in front of its owner.
+
+    One approval and one audit record, together or not at all. Returns the approval.
+    """
+    from brand import get_brand
+    from repositories.conversation_repo import ApprovalRepository
+    from services import company_context
+    from services.audit.logger import AuditLogger
+
+    name = meta.get("name") or file_id
+    async with db.begin_nested():
+        payload = {
+            "file_id": file_id,
+            "file_name": name,
+            "file_url": meta.get("url", ""),
+            "mime_type": meta.get("mimeType", ""),
+            "mode": mode,
+            "summary": summary,
+            "before": before,
+            "after": after,
+        }
+        if conversation_id is not None:
+            payload["conversation_id"] = str(conversation_id)
+        intent = await ApprovalRepository(db).create(
+            user_id=user_id,
+            intent_type=company_context.TRUTH_REVIEW_INTENT,
+            intent_title=f"Review the change to company truth: {name}"[:500],
+            intent_description=(
+                f"{get_brand().assistant_name} changed this company-truth file with your "
+                f"permission ({summary}). Keep it, or undo it and say why."
+            ),
+            intent_payload=payload,
+            risk_level="high",
+        )
+        await AuditLogger(db).log(
+            "company_truth.edited",
+            actor_id=user_id,
+            entity_type="approval_intent",
+            entity_id=intent.id,
+            payload={
+                "file_id": file_id,
+                "file_name": name,
+                "mode": mode,
+                "summary": summary,
+                "before_sha256": _digest(before),
+                "after_sha256": _digest(after),
+                "via": via,
+            },
+        )
+    return intent
+
+
 async def _finish_truth_edit(
     db: AsyncSession,
     user_id: uuid.UUID,
@@ -193,11 +258,6 @@ async def _finish_truth_edit(
     An edit that cannot be put up for review is put back: there is no way to
     change company truth that skips the review.
     """
-    from brand import get_brand
-    from repositories.conversation_repo import ApprovalRepository
-    from services import company_context
-    from services.audit.logger import AuditLogger
-
     file_id = row.file_id
     mime = meta.get("mimeType", "")
     name = meta.get("name") or row.file_name or file_id
@@ -208,45 +268,10 @@ async def _finish_truth_edit(
                 f'No change: "{name}" reads exactly as it did before. '
                 "Your permission for it still stands."
             )
-        async with db.begin_nested():
-            payload = {
-                "file_id": file_id,
-                "file_name": name,
-                "file_url": meta.get("url", ""),
-                "mime_type": mime,
-                "mode": mode,
-                "summary": summary,
-                "before": before,
-                "after": after,
-            }
-            if conversation_id is not None:
-                payload["conversation_id"] = str(conversation_id)
-            intent = await ApprovalRepository(db).create(
-                user_id=user_id,
-                intent_type=company_context.TRUTH_REVIEW_INTENT,
-                intent_title=f"Review the change to company truth: {name}"[:500],
-                intent_description=(
-                    f"{get_brand().assistant_name} edited this company-truth file with your "
-                    f"permission ({summary}). Keep it, or undo it and say why."
-                ),
-                intent_payload=payload,
-                risk_level="high",
-            )
-            await AuditLogger(db).log(
-                "company_truth.edited",
-                actor_id=user_id,
-                entity_type="approval_intent",
-                entity_id=intent.id,
-                payload={
-                    "file_id": file_id,
-                    "file_name": name,
-                    "mode": mode,
-                    "summary": summary,
-                    "before_sha256": _digest(before),
-                    "after_sha256": _digest(after),
-                    "via": "assistant",
-                },
-            )
+        intent = await raise_truth_review(
+            db, user_id, {**meta, "name": name}, file_id,
+            mode=mode, summary=summary, before=before, after=after, conversation_id=conversation_id,
+        )
     except Exception as exc:  # noqa: BLE001 — an unreviewed edit must not stand
         logger.exception("Company truth edit to %s could not be put up for review", file_id)
         try:
@@ -369,6 +394,94 @@ async def settle_truth_review(
         "corrected": f'"{name}" now holds your wording.',
     }[outcome]
     return _result("executed", detail + plain_note + stale)
+
+
+async def apply_approved_truth_change(
+    db: AsyncSession,
+    owner,
+    file_id: str,
+    *,
+    current_text: str,
+    proposed_text: str,
+    summary: str,
+    conversation_id: uuid.UUID | str | None = None,
+):
+    """Write a change its owner has just approved into a company-truth file.
+
+    The approval named the exact wording, so no per-file grant is involved; the
+    result still goes back to the owner as a review, like any other change to
+    company truth. Returns that review's approval. Raises ``DriveEditError``
+    and changes nothing when the file no longer reads the way the suggestion
+    assumed.
+    """
+    from services import company_context
+
+    if not company_context.may_change_company_truth(owner):
+        raise DriveEditError(company_context.truth_blocked_message())
+    missing = write_access_missing()
+    if missing:
+        raise DriveEditError(missing)
+    meta = await _meta(file_id)
+    name = meta.get("name") or file_id
+    mime = meta.get("mimeType", "")
+    if not await _is_truth(db, file_id, meta.get("parents") or ()):
+        raise DriveEditError(f'"{name}" is not a company-truth file any more. Nothing was changed.')
+    if not _is_truth_text(mime):
+        raise DriveEditError(f'"{name}" is not a text section. Change it in Google Drive.')
+
+    before = await _read_text(file_id)
+    text = _plain(before) if mime == DOC_MIME else before
+    current = current_text or ""
+    addition = (proposed_text or "").strip("\n")
+    if current:
+        found = text.count(current)
+        if found == 0:
+            raise DriveEditError(
+                f'The wording this suggestion would replace is no longer in "{name}": the file '
+                "has changed since it was raised. Nothing was changed."
+            )
+        if found > 1:
+            raise DriveEditError(
+                f'The wording this suggestion would replace appears {found} times in "{name}", '
+                "so it is not clear which to change. Nothing was changed."
+            )
+        new_text = text.replace(current, proposed_text, 1)
+    else:
+        new_text = (text.rstrip("\n") + "\n" if text.strip() else "") + addition + "\n"
+
+    cached = len(await company_context._read_setting(db, company_context.KEY_MD, ""))
+    if cached and cached + len(new_text) - len(text) > company_context.MAX_COMPANY_CONTEXT_CHARS:
+        raise DriveEditError(
+            "That change would take company truth over its size limit "
+            f"({company_context.MAX_COMPANY_CONTEXT_CHARS:,} characters), and every assistant "
+            "would keep the old copy. Nothing was changed. Trim a section first."
+        )
+
+    try:
+        await _write_text(file_id, mime, new_text)
+    except Exception as exc:  # noqa: BLE001 — surfaced to the owner
+        logger.exception("Approved company truth change to %s failed", file_id)
+        raise DriveEditError(f'Google would not save the change to "{name}": {exc}') from exc
+    try:
+        after = await _read_text(file_id)
+        return await raise_truth_review(
+            db, owner.id, meta, file_id,
+            mode="approved suggestion", summary=summary, before=before, after=after,
+            conversation_id=conversation_id, via="approved suggestion",
+        )
+    except Exception as exc:  # noqa: BLE001 — an unreviewed change must not stand
+        logger.exception("Company truth change to %s could not be put up for review", file_id)
+        try:
+            await _write_text(file_id, mime, before)
+        except Exception as undo_exc:  # noqa: BLE001
+            raise DriveEditError(
+                f'The change to "{name}" is LIVE in Google Drive but could not be put up for '
+                "review, and putting the file back failed too. Check the file and restore it "
+                "from File → Version history."
+            ) from undo_exc
+        raise DriveEditError(
+            f'The change to "{name}" could not be put up for review ({exc}), so it was undone.'
+        ) from exc
 
 
 async def grant(

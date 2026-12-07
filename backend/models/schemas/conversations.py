@@ -140,6 +140,8 @@ class ResolveApprovalRequest(BaseModel):
     # Rejecting a company-truth edit: the text its owner wants the file to hold
     # instead. Left out, the file goes back to what it held before the edit.
     corrected_text: str | None = Field(None, max_length=40_000)
+    # Approving a regulatory skill: the review checklist as the reviewer ticked it.
+    checklist: dict[str, bool] | None = None
 
 
 class EditApprovalRequest(BaseModel):

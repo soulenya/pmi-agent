@@ -93,6 +93,8 @@ export interface ApprovalIntent {
   rejection_reason: string | null;
   created_at: string;
   execution_result?: Record<string, unknown> | null;
+  /** Set on rows that came from the hub (a skill or company-truth review); decisions go back there. */
+  source?: "hub";
 }
 
 export interface ResolveApprovalRequest {
@@ -100,6 +102,8 @@ export interface ResolveApprovalRequest {
   rejection_reason?: string;
   /** Rejecting a company-truth edit: the wording its owner wants instead. */
   corrected_text?: string;
+  /** Deciding a regulatory skill: the review checklist as the reviewer ticked it. */
+  checklist?: Record<string, boolean>;
 }
 
 // ── Notifications ─────────────────────────────────────────────────────────────

@@ -34,6 +34,7 @@ class UpdateUserRequest(BaseModel):
     is_active: bool | None = None
     role: str | None = None
     can_write_regulatory: bool | None = None
+    quality_reviewer: bool | None = None
 
 
 class InviteRequest(BaseModel):
@@ -197,6 +198,17 @@ async def update_user(
     if body.can_write_regulatory is not None:
         changes["can_write_regulatory"] = body.can_write_regulatory
         user.can_write_regulatory = body.can_write_regulatory
+    if body.quality_reviewer is not None and body.quality_reviewer != user.quality_reviewer:
+        # Who may sign a regulatory skill into use is the brand administrator's call.
+        from services import skills as skill_store
+
+        if not skill_store.is_owner(admin):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the company's administrator designates quality reviewers.",
+            )
+        changes["quality_reviewer"] = body.quality_reviewer
+        user.quality_reviewer = body.quality_reviewer
 
     if changes:
         await db.flush()

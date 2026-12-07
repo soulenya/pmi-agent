@@ -28,6 +28,12 @@ class User(Base):
     can_write_regulatory: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False
     )
+    # Designated quality reviewer: may sign the review checklist that lets a
+    # regulatory skill into use. Set by an administrator; the brand's
+    # administrator can always sign.
+    quality_reviewer: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     # True once the user has finished the first-use setup wizard. The wizard is
     # shown only while this is False, so onboarding runs exactly once per user.
     onboarding_complete: Mapped[bool] = mapped_column(

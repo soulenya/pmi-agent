@@ -53,6 +53,11 @@ _ALLOWED_PREFIXES = (
     "/pipeline",
     # Money, read-only, for the finance list.
     "/finance",
+    # Learned skills: one store for the whole company, readable by everyone.
+    "/skills",
+    # A person's own approvals on the hub (every route there is scoped to the
+    # caller), so a skill waiting for review shows up beside their local ones.
+    "/approvals",
 )
 
 _SCOPES = ["openid", "email"]

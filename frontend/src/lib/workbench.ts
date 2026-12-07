@@ -106,6 +106,7 @@ const ALL_RAIL: RailItem[] = [
       { route: "/documents", label: "Knowledge Base" },
       { route: "/browser", label: "Browser" },
       { route: "/research", label: "Research" },
+      { route: "/skills", label: "Skills" },
     ],
     also: ["/search", "/files"],
   },
@@ -157,7 +158,7 @@ function applyFeatures(item: RailItem): RailItem | null {
     "/team": "hub",
   };
   // Pages a brand has to switch on (absent from brand.json means off).
-  const optIn: Record<string, Parameters<typeof hasOptInFeature>[0]> = { "/pipeline": "pipeline", "/bank": "finance", "/quickbooks": "finance" };
+  const optIn: Record<string, Parameters<typeof hasOptInFeature>[0]> = { "/pipeline": "pipeline", "/bank": "finance", "/quickbooks": "finance", "/skills": "skills" };
   const pages = item.pages.filter(
     (p) => (!gate[p.route] || hasFeature(gate[p.route])) && (!optIn[p.route] || hasOptInFeature(optIn[p.route])),
   );

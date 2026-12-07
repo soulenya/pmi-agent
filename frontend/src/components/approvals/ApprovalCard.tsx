@@ -6,9 +6,12 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   listPendingApprovals,
+  listHubPendingApprovals,
   getPendingApprovalCount,
+  getHubPendingApprovalCount,
   resolveApproval,
   editApproval,
+  type ApprovalSource,
 } from "@/api/chat";
 import type { ApprovalIntent } from "@/types/chat";
 import {
@@ -21,8 +24,11 @@ import {
   Pencil,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { HubBadge } from "@/components/HubBadge";
+import { ScopeBadge } from "@/components/skills/ScopeBadge";
+import { useHubRemote } from "@/hooks/useAllWork";
 import { pushApprovalOutcomeToast } from "@/stores/toastStore";
 
 export const RISK_STYLES: Record<string, string> = {
@@ -40,14 +46,62 @@ export function pick(payload: Record<string, unknown>, keys: string[]): string |
   return null;
 }
 
+// Hub approvals are filed under ["approvals", …] so every surface that already
+// refreshes approvals after a decision refreshes these with them.
+const HUB_PENDING_KEY = ["approvals", "hub", "pending"] as const;
+const HUB_COUNT_KEY = ["approvals", "hub", "count"] as const;
+
 /** Poll the pending-approval count for badges (header drawer trigger, etc.). */
 export function usePendingApprovalCount(): number {
+  const hub = useHubRemote();
   const { data: count = 0 } = useQuery({
     queryKey: ["approvals", "count"],
     queryFn: getPendingApprovalCount,
     refetchInterval: 30_000,
   });
-  return count;
+  // A hub that is down, or too old to answer here, adds nothing.
+  const { data: onHub = 0 } = useQuery({
+    queryKey: HUB_COUNT_KEY,
+    queryFn: () => getHubPendingApprovalCount().catch(() => 0),
+    enabled: hub,
+    refetchInterval: 30_000,
+    retry: false,
+  });
+  return count + (hub ? onHub : 0);
+}
+
+/**
+ * Everything waiting on this person's decision: the approvals kept on this
+ * computer and, from a desktop linked to a hub, the ones raised for their
+ * account there (a skill to review, a suggested change to company truth).
+ * Hub rows carry `source: "hub"` so the decision goes back to the hub. The hub
+ * half is best-effort: unreachable, or a hub that refuses the path, means it
+ * is simply absent. On the hub itself the first list already is the hub's.
+ */
+export function useAllPendingApprovals(refetchInterval = 30_000) {
+  const hub = useHubRemote();
+  const local = useQuery({
+    queryKey: ["approvals", "pending"],
+    queryFn: () => listPendingApprovals(),
+    refetchInterval,
+  });
+  const remote = useQuery({
+    queryKey: HUB_PENDING_KEY,
+    queryFn: () => listHubPendingApprovals().catch(() => [] as ApprovalIntent[]),
+    enabled: hub,
+    refetchInterval,
+    retry: false,
+  });
+  const approvals = useMemo<ApprovalIntent[]>(() => {
+    const here = local.data ?? [];
+    const there = hub ? remote.data ?? [] : [];
+    if (!there.length) return here;
+    const seen = new Set(here.map((a) => a.id));
+    return [...here, ...there.filter((a) => !seen.has(a.id))].sort((a, b) =>
+      b.created_at.localeCompare(a.created_at),
+    );
+  }, [local.data, remote.data, hub]);
+  return { approvals, isLoading: local.isLoading };
 }
 
 /** Query pending approvals, optionally scoped to a conversation or Gmail thread. */
@@ -68,35 +122,83 @@ export function usePendingApprovals(params?: {
 
 /** Shared resolve mutation — invalidates every surface that shows approvals
  *  and raises a global "sent" confirmation toast (the resolved card usually
- *  unmounts immediately, so the outcome must outlive it). */
+ *  unmounts immediately, so the outcome must outlive it). `source` says where
+ *  the approval is kept; a hub one is decided on the hub. */
 export function useResolveApproval() {
   const queryClient = useQueryClient();
   const mutation = useMutation({
-    mutationFn: ({ id, approved, reason, correctedText }: {
+    mutationFn: ({ id, approved, reason, correctedText, checklist, source }: {
       id: string;
       approved: boolean;
       reason?: string;
       correctedText?: string;
-    }) => resolveApproval(id, { approved, rejection_reason: reason, corrected_text: correctedText }),
-    onSuccess: (result, { approved }) => {
+      checklist?: Record<string, boolean>;
+      source?: ApprovalSource;
+    }) =>
+      resolveApproval(
+        id,
+        { approved, rejection_reason: reason, corrected_text: correctedText, checklist },
+        source ?? "local",
+      ),
+    onSuccess: (result, { approved, source }) => {
       pushApprovalOutcomeToast(result, approved);
       queryClient.invalidateQueries({ queryKey: ["approvals"] });
       queryClient.invalidateQueries({ queryKey: ["email-drafts"] });
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      if (source === "hub") {
+        queryClient.invalidateQueries({ queryKey: ["hub", "notifications"] });
+      }
       if (result.intent_type === "refresh_document") {
         queryClient.invalidateQueries({ queryKey: ["documents"] });
       }
       if (result.intent_type === TRUTH_REVIEW) {
         queryClient.invalidateQueries({ queryKey: ["drive-edit-grants"] });
       }
+      if (result.intent_type === SKILL_CHANGE) {
+        queryClient.invalidateQueries({ queryKey: ["skills"] });
+      }
+    },
+    onError: (error) => {
+      // Someone else decided it first, or it is gone: stop showing it as waiting.
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      if (status === 404 || status === 409) {
+        queryClient.invalidateQueries({ queryKey: ["approvals"] });
+      }
     },
   });
-  return (id: string, approved: boolean, reason?: string, correctedText?: string) =>
-    mutation.mutateAsync({ id, approved, reason, correctedText });
+  return (
+    id: string,
+    approved: boolean,
+    reason?: string,
+    correctedText?: string,
+    checklist?: Record<string, boolean>,
+    source?: ApprovalSource,
+  ) => mutation.mutateAsync({ id, approved, reason, correctedText, checklist, source });
 }
 
 /** The owner's review of an edit Gerry made to a company-truth file. */
 export const TRUTH_REVIEW = "truth_edit_review";
+/** A new skill, or a change to one, that has to be approved before Gerry uses it. */
+export const SKILL_CHANGE = "skill_change";
+/** A change to a company-truth file that Gerry suggests because something contradicts it. */
+export const TRUTH_PROPOSAL = "truth_proposal";
+
+/**
+ * Decided on the card only, where what is being decided can be read (and, for
+ * a regulatory skill, its checklist signed): no one-tap buttons elsewhere.
+ */
+export function decidedOnCardOnly(intentType: string): boolean {
+  return intentType === TRUTH_REVIEW || intentType === SKILL_CHANGE || intentType === TRUTH_PROPOSAL;
+}
+
+/** What kind of decision this is, for the small heading above the title. */
+export function approvalTypeLabel(intentType: string): string {
+  if (intentType === "refresh_document") return "Knowledge Base source changed";
+  if (intentType === TRUTH_REVIEW) return "Company truth edited";
+  if (intentType === SKILL_CHANGE) return "Skill for review";
+  if (intentType === TRUTH_PROPOSAL) return "Company truth: suggested change";
+  return intentType.replace(/_/g, " ");
+}
 
 /** What the two buttons do, in the words of the thing being decided. */
 export function approvalActionLabels(intentType: string): { approve: string; approving: string; reject: string } {
@@ -106,7 +208,46 @@ export function approvalActionLabels(intentType: string): { approve: string; app
   if (intentType === TRUTH_REVIEW) {
     return { approve: "Keep the change", approving: "Keeping…", reject: "Undo the change" };
   }
+  if (intentType === SKILL_CHANGE) {
+    return { approve: "Approve skill", approving: "Approving…", reject: "Reject" };
+  }
+  if (intentType === TRUTH_PROPOSAL) {
+    return { approve: "Change company truth", approving: "Changing…", reject: "Leave it as it is" };
+  }
   return { approve: "Approve", approving: "Approving…", reject: "Reject" };
+}
+
+function rejectPlaceholder(intentType: string): string {
+  if (intentType === TRUTH_REVIEW) {
+    return "What is wrong with this change? Gerry reads your reason before he tries again.";
+  }
+  if (intentType === SKILL_CHANGE) {
+    return "Why should Gerry not use this? He reads your reason before he tries again.";
+  }
+  if (intentType === TRUTH_PROPOSAL) return "Why is company truth right as it is?";
+  return "Reason for rejection (optional)";
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "") : [];
+}
+
+/** The review checklist a regulatory skill comes with; empty for any other approval. */
+export function reviewChecklist(payload: Record<string, unknown>): { key: string; label: string }[] {
+  const raw = payload.checklist;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    const { key, label } = (item ?? {}) as { key?: unknown; label?: unknown };
+    return typeof key === "string" && key ? [{ key, label: typeof label === "string" && label ? label : key }] : [];
+  });
+}
+
+/** The server's one-line reason for refusing a decision, if it gave one. */
+function refusalText(error: unknown): string {
+  const response = (error as { response?: { data?: { detail?: unknown } } })?.response;
+  const detail = response?.data?.detail;
+  if (typeof detail === "string" && detail) return detail;
+  return response ? "That decision could not be saved. Try again." : "Could not reach the server. Try again.";
 }
 
 /** Lines that are in one version and not the other, in their own order. */
@@ -223,6 +364,219 @@ export function PayloadPreview({ intentType, payload }: {
       </div>
     );
   }
+  if (intentType === SKILL_CHANGE) {
+    const title = pick(payload, ["title"]);
+    const versionNo = typeof payload.version_no === "number" ? payload.version_no : null;
+    const scope = pick(payload, ["scope"]) ?? "";
+    const reviewScope = pick(payload, ["review_scope"]) ?? scope;
+    const previousScope = pick(payload, ["previous_scope"]);
+    const whenToUse = pick(payload, ["description"]);
+    const why = pick(payload, ["change_reason"]);
+    const basedOn = pick(payload, ["evidence"]);
+    const tools = strings(payload.allowed_tools);
+    const previousTools = new Set(strings(payload.previous_tools));
+    const subjects = strings(payload.brain_refs);
+    const body = pick(payload, ["body"]) ?? "";
+    const previousBody = pick(payload, ["previous_body"]) ?? "";
+    // An empty previous procedure means there is no version in use to compare with.
+    const isChange = previousBody !== "";
+    const { removed, added } = isChange ? changedLines(previousBody, body) : { removed: [], added: [] };
+    const row = "flex gap-2 border-b px-3 py-2";
+    const label = "w-24 shrink-0 font-medium text-muted-foreground";
+    return (
+      <div className="mb-3 rounded-lg border bg-muted/40 text-sm">
+        <div className={row}>
+          <span className={label}>Skill</span>
+          <span className="min-w-0 break-words font-medium">
+            {title ?? "Untitled skill"}
+            {versionNo !== null && versionNo > 1 && (
+              <span className="font-normal text-muted-foreground"> (version {versionNo})</span>
+            )}
+          </span>
+        </div>
+        <div className={row}>
+          <span className={label}>Scope</span>
+          <span className="flex min-w-0 flex-wrap items-center gap-2">
+            <ScopeBadge scope={reviewScope} />
+            {previousScope && previousScope !== scope && (
+              <span className="text-xs text-muted-foreground">
+                was {previousScope}, would be {scope}
+              </span>
+            )}
+          </span>
+        </div>
+        {whenToUse && (
+          <div className={row}>
+            <span className={label}>When to use</span>
+            <span className="min-w-0 whitespace-pre-wrap break-words">{whenToUse}</span>
+          </div>
+        )}
+        {why && (
+          <div className={row}>
+            <span className={label}>Why</span>
+            <span className="min-w-0 whitespace-pre-wrap break-words">{why}</span>
+          </div>
+        )}
+        {basedOn && (
+          <div className={row}>
+            <span className={label}>Based on</span>
+            <span className="min-w-0 whitespace-pre-wrap break-words">{basedOn}</span>
+          </div>
+        )}
+        <div className={row}>
+          <span className={label}>Tools</span>
+          {tools.length === 0 ? (
+            <span className="text-muted-foreground">None</span>
+          ) : (
+            <span className="flex min-w-0 flex-wrap gap-1.5">
+              {tools.map((tool) => {
+                const isNew = isChange && !previousTools.has(tool);
+                return (
+                  <span
+                    key={tool}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-xs",
+                      isNew
+                        ? "border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-600 dark:bg-amber-950/30 dark:text-amber-200"
+                        : "bg-background",
+                    )}
+                  >
+                    {tool}
+                    {isNew && <span className="font-sans text-[10px] font-semibold uppercase">new</span>}
+                  </span>
+                );
+              })}
+            </span>
+          )}
+        </div>
+        {subjects.length > 0 && (
+          <div className={row}>
+            <span className={label}>Looks up</span>
+            <span className="min-w-0 break-words">{subjects.join(", ")}</span>
+          </div>
+        )}
+        {isChange ? (
+          <>
+            {removed.length > 0 && (
+              <div className="border-b px-3 py-2">
+                <p className="mb-1 text-xs font-medium text-muted-foreground">Was</p>
+                <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-red-50 px-2 py-1.5 text-xs leading-relaxed text-red-900 dark:bg-red-950/30 dark:text-red-200">
+                  {removed.join("\n")}
+                </div>
+              </div>
+            )}
+            {added.length > 0 && (
+              <div className="border-b px-3 py-2">
+                <p className="mb-1 text-xs font-medium text-muted-foreground">Now</p>
+                <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-green-50 px-2 py-1.5 text-xs leading-relaxed text-green-900 dark:bg-green-950/30 dark:text-green-200">
+                  {added.join("\n")}
+                </div>
+              </div>
+            )}
+            {removed.length === 0 && added.length === 0 && (
+              <p className="border-b px-3 py-2 text-xs text-muted-foreground">
+                The wording of the procedure is the same as the version in use.
+              </p>
+            )}
+            <details className="px-3 py-2 text-xs">
+              <summary className="cursor-pointer text-muted-foreground">The whole procedure as it would read</summary>
+              <div className="mt-1.5 max-h-64 overflow-y-auto whitespace-pre-wrap leading-relaxed">{body}</div>
+            </details>
+          </>
+        ) : (
+          <div className="px-3 py-2">
+            <p className="mb-1 text-xs font-medium text-muted-foreground">Procedure</p>
+            <div className="max-h-64 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed">{body}</div>
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (intentType === TRUTH_PROPOSAL) {
+    const section = pick(payload, ["section_name"]);
+    const url = pick(payload, ["file_url"]);
+    const current = pick(payload, ["current_text"]);
+    const proposed = pick(payload, ["proposed_text"]) ?? "";
+    const why = pick(payload, ["reason"]);
+    const raisedFor = pick(payload, ["raised_for"]);
+    const evidence = (Array.isArray(payload.evidence) ? payload.evidence : []).flatMap((item) => {
+      const e = (item ?? {}) as Record<string, unknown>;
+      const entry = { source: pick(e, ["source"]), ref: pick(e, ["ref"]), quote: pick(e, ["quote"]) };
+      return entry.source || entry.ref || entry.quote ? [entry] : [];
+    });
+    return (
+      <div className="mb-3 rounded-lg border bg-muted/40 text-sm">
+        <div className="flex gap-2 border-b px-3 py-2">
+          <span className="w-16 shrink-0 font-medium text-muted-foreground">Section</span>
+          <span className="min-w-0 break-words">
+            {url ? (
+              <a href={url} target="_blank" rel="noopener noreferrer" className="text-primary underline">
+                {section ?? "Open in Drive"} ↗
+              </a>
+            ) : (
+              section ?? "Company truth"
+            )}
+          </span>
+        </div>
+        <div className="border-b px-3 py-2">
+          <p className="mb-1 text-xs font-medium text-muted-foreground">Says now</p>
+          <div
+            className={cn(
+              "max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-red-50 px-2 py-1.5 text-xs leading-relaxed text-red-900 dark:bg-red-950/30 dark:text-red-200",
+              !current && "italic",
+            )}
+          >
+            {current ?? "Nothing: this adds a line"}
+          </div>
+        </div>
+        <div className="border-b px-3 py-2">
+          <p className="mb-1 text-xs font-medium text-muted-foreground">Would say</p>
+          <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-green-50 px-2 py-1.5 text-xs leading-relaxed text-green-900 dark:bg-green-950/30 dark:text-green-200">
+            {proposed}
+          </div>
+        </div>
+        {why && (
+          <div className="border-b px-3 py-2">
+            <p className="mb-1 text-xs font-medium text-muted-foreground">Why</p>
+            <p className="whitespace-pre-wrap break-words">{why}</p>
+          </div>
+        )}
+        {evidence.length > 0 && (
+          <div className="border-b px-3 py-2">
+            <p className="mb-1 text-xs font-medium text-muted-foreground">Evidence</p>
+            <ul className="space-y-2">
+              {evidence.map((e, i) => (
+                <li key={i} className="text-xs">
+                  <p className="break-words">
+                    {e.source && <span className="font-medium">{e.source}</span>}
+                    {e.source && e.ref && " · "}
+                    {e.ref &&
+                      (/^https?:\/\//i.test(e.ref) ? (
+                        <a href={e.ref} target="_blank" rel="noopener noreferrer" className="break-all text-primary underline">
+                          {e.ref} ↗
+                        </a>
+                      ) : (
+                        <span className="text-muted-foreground">{e.ref}</span>
+                      ))}
+                  </p>
+                  {e.quote && (
+                    <blockquote className="mt-1 whitespace-pre-wrap border-l-2 pl-2 leading-relaxed text-muted-foreground">
+                      {e.quote}
+                    </blockquote>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <div className="px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+          {raisedFor && <>Gerry noticed this while helping {raisedFor}. </>}
+          Approving writes this change to the file in Google Drive and then asks you to keep or undo
+          the result. A suggestion you turn down is remembered and not raised again.
+        </div>
+      </div>
+    );
+  }
   if (intentType === "send_email" || intentType === "send_message") {
     const to = pick(payload, ["recipient_email", "recipient", "to", "recipient_name"]);
     const subject = pick(payload, ["subject", "title"]);
@@ -258,7 +612,12 @@ export function PayloadPreview({ intentType, payload }: {
 
 export function ApprovalCard({ intent, onResolve, compact = false }: {
   intent: ApprovalIntent;
-  onResolve: (approved: boolean, reason?: string, correctedText?: string) => Promise<ApprovalIntent>;
+  onResolve: (
+    approved: boolean,
+    reason?: string,
+    correctedText?: string,
+    checklist?: Record<string, boolean>,
+  ) => Promise<ApprovalIntent>;
   /** Tighter paddings/body clamp for drawer + inline placements. */
   compact?: boolean;
 }) {
@@ -267,9 +626,18 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
   const [showRejectBox, setShowRejectBox] = useState(false);
   const [executionResult, setExecutionResult] = useState<Record<string, unknown> | null>(null);
   const [resolving, setResolving] = useState(false);
+  const [resolveError, setResolveError] = useState<string | null>(null);
 
   const isEmail = intent.intent_type === "send_email" || intent.intent_type === "send_message";
   const isTruthReview = intent.intent_type === TRUTH_REVIEW;
+  const isSkill = intent.intent_type === SKILL_CHANGE;
+  // A regulatory skill comes with the checklist its reviewer signs.
+  const checklist = isSkill ? reviewChecklist(intent.intent_payload) : [];
+  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const checklistComplete = checklist.every((item) => ticked[item.key] === true);
+  const signedChecklist = checklist.length
+    ? Object.fromEntries(checklist.map((item) => [item.key, ticked[item.key] === true]))
+    : undefined;
   const editedText = pick(intent.intent_payload, ["after"]) ?? "";
   const [ownWording, setOwnWording] = useState("");
   const hasOwnWording = isTruthReview && ownWording.trim() !== "" && ownWording !== editedText;
@@ -291,12 +659,16 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
 
   const editMutation = useMutation({
     mutationFn: () =>
-      editApproval(intent.id, {
-        to: editTo.trim(),
-        cc: editCc.trim(),
-        subject: editSubject.trim(),
-        body: editBody,
-      }),
+      editApproval(
+        intent.id,
+        {
+          to: editTo.trim(),
+          cc: editCc.trim(),
+          subject: editSubject.trim(),
+          body: editBody,
+        },
+        intent.source ?? "local",
+      ),
     onSuccess: () => {
       setEditing(false);
       queryClient.invalidateQueries({ queryKey: ["approvals"] });
@@ -308,14 +680,19 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
 
   const handleResolve = async (approved: boolean, reason?: string, correctedText?: string) => {
     setResolving(true);
+    setResolveError(null);
     try {
-      const result = await onResolve(approved, reason, correctedText);
+      const result = await onResolve(approved, reason, correctedText, signedChecklist);
       if (result.execution_result) {
         setExecutionResult(result.execution_result);
       }
+      setShowRejectBox(false);
+    } catch (error) {
+      // The server refused (not this person's to decide, a checklist item
+      // missing, already decided). Say why here, and keep what was typed.
+      setResolveError(refusalText(error));
     } finally {
       setResolving(false);
-      setShowRejectBox(false);
     }
   };
 
@@ -324,12 +701,9 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
       {/* Header */}
       <div className="mb-3 flex items-start justify-between gap-4">
         <div>
-          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            {intent.intent_type === "refresh_document"
-              ? "Knowledge Base source changed"
-              : isTruthReview
-                ? "Company truth edited"
-                : intent.intent_type.replace(/_/g, " ")}
+          <span className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            {approvalTypeLabel(intent.intent_type)}
+            {intent.source === "hub" && <HubBadge source="hub" className="font-normal normal-case tracking-normal" />}
           </span>
           <p className="mt-0.5 font-medium">{intent.intent_title}</p>
           {intent.intent_description && (
@@ -439,7 +813,7 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
             {executionResult.status === "executed"
               ? <><CheckCircle2 className="h-3.5 w-3.5" /> Action executed successfully</>
               : executionResult.status === "error"
-              ? <><XCircle className="h-3.5 w-3.5" /> {isTruthReview ? "It could not be completed" : "Execution failed—action was still approved"}</>
+              ? <><XCircle className="h-3.5 w-3.5" /> {decidedOnCardOnly(intent.intent_type) ? "It could not be completed" : "Execution failed—action was still approved"}</>
               : <><AlertCircle className="h-3.5 w-3.5" /> {String(executionResult.detail ?? "No automated action")}</>}
           </p>
           {executionResult.status === "error" && executionResult.detail != null && (
@@ -463,17 +837,42 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
       {/* Actions */}
       {!isExpired && intent.status === "pending" && (
         <>
+          {checklist.length > 0 && (
+            <fieldset className="mb-3 space-y-1.5 rounded-lg border px-3 py-2.5">
+              <legend className="px-1 text-xs font-medium text-muted-foreground">Review checklist</legend>
+              {checklist.map((item) => (
+                <label key={item.key} className="flex cursor-pointer items-start gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={ticked[item.key] === true}
+                    disabled={resolving}
+                    onChange={(e) => setTicked((t) => ({ ...t, [item.key]: e.target.checked }))}
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+                  />
+                  <span>{item.label}</span>
+                </label>
+              ))}
+              <p className="pt-1 text-xs text-muted-foreground">
+                A regulatory skill needs every item confirmed by the administrator or a designated
+                quality reviewer.
+              </p>
+            </fieldset>
+          )}
+          {resolveError && (
+            <p
+              role="alert"
+              className="mb-3 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              {resolveError}
+            </p>
+          )}
           {showRejectBox ? (
             <div className="space-y-2">
               <textarea
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
-                placeholder={
-                  isTruthReview
-                    ? "What is wrong with this change? Gerry reads your reason before he tries again."
-                    : "Reason for rejection (optional)"
-                }
-                rows={isTruthReview ? 3 : 2}
+                placeholder={rejectPlaceholder(intent.intent_type)}
+                rows={decidedOnCardOnly(intent.intent_type) ? 3 : 2}
                 className="w-full resize-none rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
               />
               {isTruthReview && (
@@ -510,7 +909,8 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
           ) : (
             <div className="flex gap-2">
               <button
-                disabled={resolving}
+                disabled={resolving || !checklistComplete}
+                title={checklistComplete ? undefined : "Confirm every item of the review checklist first."}
                 onClick={() => handleResolve(true)}
                 className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
               >

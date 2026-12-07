@@ -131,6 +131,10 @@ _DEFAULTS: dict[str, Any] = {
         # Off by default. Money, read-only: the company's bank accounts read
         # through the bank's API, shown only to people on the finance list.
         "finance": False,
+        # Off by default. Learned skills: procedures the assistant writes down
+        # for recurring jobs, kept on the hub and gated by scope. A brand turns
+        # it on once its hub runs a release with the skills tables.
+        "skills": False,
     },
     "erp": {
         "providers": ["odoo"],

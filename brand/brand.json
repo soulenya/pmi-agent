@@ -79,7 +79,8 @@
     "company_brain": true,
     "brain_conversations": true,
     "pipeline": true,
-    "finance": true
+    "finance": true,
+    "skills": true
   },
   "erp": {
     "providers": ["odoo"],

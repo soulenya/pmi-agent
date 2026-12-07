@@ -303,6 +303,28 @@ The brain also keeps a searchable copy of your chats, so you can ask **"what did
 - **Deleting a chat removes its copy** within a few minutes.
 - **It does not make anything faster.** The chat stays where it is and opens as before; the copy exists so it can be found. Gerry shows one passage from each of up to three chats, so ask again more specifically if the one you want is not among them.
 
+### Skills: jobs Gerry has learned
+
+When a job takes several steps and is likely to come up again, Gerry writes down how she did it. That written procedure is a **skill**. Next time a request matches one, she opens it and follows it, which is faster and more consistent than working it out again. If you correct how she does a recurring job, she corrects the skill. Skills are shared by the whole company and listed under **Knowledge → Skills**, with every version each has had.
+
+A skill holds the steps only. Company facts stay in company truth and the company brain, and a skill looks them up when it runs.
+
+What a skill is allowed to do is worked out from the tools its steps use. Gerry does not choose it, and a skill cannot widen it for itself:
+
+- **Routine** skills only read, search and draft. They are in use as soon as Gerry saves them, and every change is logged.
+- **Consequential** skills send, move, change or ingest something. They wait for the administrator's approval before first use and again after every change. The approved wording stays in use until a change is decided.
+- **Regulatory** skills are anything from the regulatory or quality agents, or touching FDA, EU MDR, ISO 13485, ISO 14971, IEC 60601 or QMS work. Gerry can only propose these. The administrator or a designated quality reviewer must confirm every item of a review checklist before one is used, and the signed checklist is kept with that version.
+
+While Gerry is following a skill, any tool outside the ones it was approved with that would send, move, change or ingest something is refused for the rest of that turn. Ask for that step on its own.
+
+Approvals for skills appear in **Waiting for you**. The administrator can also edit a skill by hand, put an earlier approved version back in use, or retire it, from the Skills page. Quality reviewers are chosen by the administrator on the hub's **Users** page. Skills need this computer to be connected to the hub.
+
+### When something disagrees with company truth
+
+Company truth is the authority on company facts. If Gerry reads something that contradicts it, such as a newer email, a revised Drive file or a meeting note, she keeps answering from company truth, tells you which source disagrees, and sends the administrator a suggestion. The suggestion shows the entry as it reads, what it would say instead, why, and the evidence with its source.
+
+Nothing changes unless the administrator approves it. Approving writes that one change to the file in Drive and then asks them to keep or undo the result. A suggestion they turn down is remembered and not raised again.
+
 ### What Little Gerry can do automatically
 
 When Google is connected, Little Gerry calls the appropriate tool immediately — she doesn't just describe what she's about to do:

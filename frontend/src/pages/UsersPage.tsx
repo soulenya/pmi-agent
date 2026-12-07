@@ -13,8 +13,9 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { exampleEmail, hasFeature } from "@/lib/brand";
+import { exampleEmail, hasFeature, hasOptInFeature } from "@/lib/brand";
 import { listUsers, inviteUser, updateUser } from "@/api/users";
+import { useHubHere } from "@/hooks/useAllWork";
 import type { User } from "@/types/users";
 
 // ── Role badge ─────────────────────────────────────────────────────────────────
@@ -191,13 +192,29 @@ function InviteModal({ onClose }: { onClose: () => void }) {
 
 // ── User row ───────────────────────────────────────────────────────────────────
 
-function UserRow({ user }: { user: User }) {
+function UserRow({ user, showReviewer }: { user: User; showReviewer: boolean }) {
   const qc = useQueryClient();
 
   const updateMutation = useMutation({
     mutationFn: (body: { is_active?: boolean; role?: string; can_write_regulatory?: boolean }) =>
       updateUser(user.id, body),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["users"] }),
+  });
+
+  // Only the company's administrator may change this; the server says so when it refuses.
+  const [reviewerError, setReviewerError] = useState<string | null>(null);
+  const reviewerMutation = useMutation({
+    mutationFn: (value: boolean) => updateUser(user.id, { quality_reviewer: value }),
+    onSuccess: () => {
+      setReviewerError(null);
+      return qc.invalidateQueries({ queryKey: ["users"] });
+    },
+    onError: (e) => {
+      const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+      setReviewerError(
+        typeof detail === "string" && detail ? detail : "Could not change who is a quality reviewer.",
+      );
+    },
   });
 
   const joinDate = new Date(user.created_at).toLocaleDateString(undefined, {
@@ -300,6 +317,39 @@ function UserRow({ user }: { user: User }) {
       </td>
       )}
 
+      {/* Quality reviewer: may sign a regulatory skill into use */}
+      {showReviewer && (
+      <td className="px-4 py-3">
+        <button
+          onClick={() => reviewerMutation.mutate(!user.quality_reviewer)}
+          disabled={reviewerMutation.isPending}
+          title={
+            user.quality_reviewer
+              ? "Stop this person signing skill reviews"
+              : "Let this person sign skill reviews"
+          }
+          className={cn(
+            "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50",
+            user.quality_reviewer
+              ? "bg-blue-100 text-blue-800 hover:bg-blue-200 dark:bg-blue-900/30 dark:text-blue-300"
+              : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-400",
+          )}
+        >
+          {user.quality_reviewer ? (
+            <ToggleRight className="h-3.5 w-3.5" />
+          ) : (
+            <ToggleLeft className="h-3.5 w-3.5" />
+          )}
+          {user.quality_reviewer ? "Reviewer" : "Not a reviewer"}
+        </button>
+        {reviewerError && (
+          <p className="mt-1 max-w-[14rem] text-xs text-destructive" role="alert">
+            {reviewerError}
+          </p>
+        )}
+      </td>
+      )}
+
       {/* Joined */}
       <td className="hidden px-4 py-3 text-xs text-muted-foreground md:table-cell">
         {joinDate}
@@ -313,6 +363,11 @@ function UserRow({ user }: { user: User }) {
 export function UsersPage() {
   const [showInvite, setShowInvite] = useState(false);
   const [roleFilter, setRoleFilter] = useState("all");
+  // Reviewers are looked up among the users of the place where skills are
+  // kept: the hub, or this install when the brand has no hub. A desktop linked
+  // to a hub has its own user list, and a reviewer set there would sign nothing.
+  const onHub = useHubHere();
+  const showReviewer = hasOptInFeature("skills") && (onHub || !hasFeature("hub"));
 
   const { data: users = [], isLoading } = useQuery({
     queryKey: ["users"],
@@ -418,6 +473,14 @@ export function UsersPage() {
                   Regulatory
                 </th>
                 )}
+                {showReviewer && (
+                <th
+                  className="px-4 py-2.5 text-left text-xs font-medium text-muted-foreground"
+                  title="A quality reviewer can sign the review checklist that lets a regulatory skill into use."
+                >
+                  Quality reviewer
+                </th>
+                )}
                 <th className="hidden px-4 py-2.5 text-left text-xs font-medium text-muted-foreground md:table-cell">
                   Joined
                 </th>
@@ -425,12 +488,18 @@ export function UsersPage() {
             </thead>
             <tbody>
               {filtered.map((u) => (
-                <UserRow key={u.id} user={u} />
+                <UserRow key={u.id} user={u} showReviewer={showReviewer} />
               ))}
             </tbody>
           </table>
         )}
       </div>
+
+      {showReviewer && (
+        <p className="text-xs text-muted-foreground">
+          A quality reviewer can sign the review checklist that lets a regulatory skill into use.
+        </p>
+      )}
 
       <p className="text-xs text-muted-foreground">
         Access control compliant with FDA 21 CFR Part 11 § 11.300 — unique identifiers, role-based

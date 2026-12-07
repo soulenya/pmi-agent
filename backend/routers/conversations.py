@@ -879,6 +879,17 @@ async def resolve_approval(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Approval is already {intent.status}.",
         )
+    if intent.intent_type == "skill_change":
+        # Before anything is recorded: who may decide on a skill, and whether a
+        # regulatory one comes with its review checklist complete.
+        from services import skills as skill_store
+
+        try:
+            await skill_store.check_decision(
+                db, intent, current_user, approved=body.approved, checklist=body.checklist
+            )
+        except skill_store.SkillError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     intent = await repo.resolve(
         intent,
         approved=body.approved,
@@ -905,7 +916,28 @@ async def resolve_approval(
 
     # ── Execute the approved action ─────────────────────────────────────────────────────
     execution_result: dict | None = None
-    if body.approved:
+    if intent.intent_type == "skill_change":
+        # Either way: approving puts the version in use, rejecting records why,
+        # and both answer everyone else who was asked.
+        from services import skills as skill_store
+
+        execution_result = await skill_store.decide(
+            db,
+            intent,
+            current_user,
+            approved=body.approved,
+            note=body.rejection_reason or "",
+            checklist=body.checklist,
+        )
+    elif intent.intent_type == "truth_proposal":
+        # Approving writes the one change and raises the review of the result;
+        # rejecting is remembered so the same suggestion is not raised again.
+        from services import truth_proposals
+
+        execution_result = await truth_proposals.decide(
+            db, intent, current_user, approved=body.approved, note=body.rejection_reason or ""
+        )
+    elif body.approved:
         execution_result = await _execute_approved_action(intent, db, current_user, audit)
     elif intent.intent_type == "send_email":
         # Rejected email: return the linked draft to an editable state instead of

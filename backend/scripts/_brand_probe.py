@@ -43,7 +43,7 @@ dump = {
         n: getattr(guardrails, n) for n in (
             "HONESTY_CONTRACT", "RESTRICTED_SOURCES_NOTE", "EDIT_GRANT_NOTE",
             "EMAIL_FACT_CHECK_NOTE", "PERIOD_REPORT_NOTE", "WRITING_STYLE_NOTE",
-            "DOCUMENT_INFERENCE_NOTE",
+            "DOCUMENT_INFERENCE_NOTE", "TRUTH_CONFLICT_NOTE",
         )
     },
     "v2_prompts": {

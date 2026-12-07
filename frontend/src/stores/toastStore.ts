@@ -68,6 +68,21 @@ export function pushApprovalOutcomeToast(
     else push("info", detail || `Undid the change to ${file}.`);
     return;
   }
+  if (result.intent_type === "skill_change") {
+    const skill = title.replace(/^Review (new skill|change to a skill \(version \d+\)):\s*/i, "");
+    const detail = String(exec?.detail ?? "");
+    if (exec?.status === "error") push("error", detail || `The decision on ${skill} could not be completed.`, 12000);
+    else if (approved) push("success", detail || `${skill} is approved and in use.`);
+    else push("info", detail || `${skill} was rejected and will not be used.`);
+    return;
+  }
+  if (result.intent_type === "truth_proposal") {
+    const detail = String(exec?.detail ?? "");
+    if (exec?.status === "error") push("error", detail || "Company truth could not be changed.", 12000);
+    else if (approved) push("success", detail || "Company truth changed.");
+    else push("info", detail || "Company truth left as it is.");
+    return;
+  }
   if (!approved) {
     push("info", `Rejected — ${title}`);
   } else if (exec?.status === "executed") {

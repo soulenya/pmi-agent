@@ -309,6 +309,7 @@ class LangGraphSupervisor:
         yield json.dumps({"type": "agent_selected", "agent": agent_name})
 
         # Build agent
+        ctx.agent_name = agent_name
         agent = self._build_agent(agent_name, ctx)
 
         # Append current user message to history for the agent
@@ -339,6 +340,14 @@ class LangGraphSupervisor:
             )
         except Exception:
             logger.exception("Failed to build workroom context")
+
+        # Approved procedures for recurring jobs, and how to write a new one down.
+        try:
+            from services import skills as skill_store
+
+            attach_ctx += await skill_store.prompt_block_for(self.db, self.user_id)
+        except Exception:
+            logger.exception("Failed to load learned skills")
 
         # Always-available company facts (fast local-cache read — never hits Drive).
         try:

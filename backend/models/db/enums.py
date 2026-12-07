@@ -65,6 +65,12 @@ class IntentType(str, enum.Enum):
     # An edit the assistant made to a company-truth file, for its owner to
     # review. Approve keeps it; reject undoes it or writes the owner's version.
     TRUTH_EDIT_REVIEW = "truth_edit_review"
+    # A suggested change to company truth, with its evidence. Approve writes it
+    # to the Drive file and raises the review of the result; reject is remembered.
+    TRUTH_PROPOSAL = "truth_proposal"
+    # A new or changed learned skill that is consequential or regulatory.
+    # Approve puts that version in use; reject leaves things as they were.
+    SKILL_CHANGE = "skill_change"
 
 
 class DocumentSourceType(str, enum.Enum):

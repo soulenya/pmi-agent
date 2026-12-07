@@ -56,6 +56,13 @@ class ToolContext:
     # payload). The agent loop emits it to the WebSocket and clears it. The
     # actual deletion happens client-side only after the user confirms.
     pending_confirmation: dict[str, Any] | None = None
+    # Which specialist is running this turn ("" for the single-agent engine).
+    agent_name: str = ""
+    # Set by view_skill: the learned skill(s) being followed this turn and the
+    # tools they were approved with. dispatch_tool holds the turn to them.
+    active_skill: dict[str, Any] | None = None
+    tool_calls: int = 0
+    skill_touched: bool = False
 
 
 # ── Tool schema definitions (sent to Ollama) ──────────────────────────────────
@@ -3028,12 +3035,16 @@ from services.agent import notes_tools as _notes_tools  # noqa: E402
 from services.agent import brain_tools as _brain_tools  # noqa: E402
 from services.agent import pipeline_tools as _pipeline_tools  # noqa: E402
 from services.agent import finance_tools as _finance_tools  # noqa: E402
+from services.agent import skills_tools as _skills_tools  # noqa: E402
+from services.agent import truth_tools as _truth_tools  # noqa: E402
 
 TOOL_DEFINITIONS.extend(_project_tools.TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(_notes_tools.TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(_brain_tools.TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(_pipeline_tools.TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(_finance_tools.TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(_skills_tools.TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(_truth_tools.TOOL_DEFINITIONS)
 
 
 # ── Tool implementations ───────────────────────────────────────────────────────
@@ -3740,12 +3751,17 @@ async def execute_request_approval(ctx: ToolContext, args: dict[str, Any]) -> st
     # Raised only by the edit itself, with the text it read from Drive: a review
     # written by hand here could put any text into any file when it was rejected.
     from services import company_context
+    from services import skills as skill_store
 
     if intent_type == company_context.TRUTH_REVIEW_INTENT:
         return (
             "Error: a company-truth review cannot be requested. It is raised by itself when "
             "edit_drive_file changes a company-truth file."
         )
+    if intent_type == skill_store.SKILL_INTENT:
+        return "Error: a skill is put up for approval by save_skill, not by request_approval."
+    if intent_type == "truth_proposal":
+        return "Error: suggest a change to company truth with propose_truth_change."
 
     expires_at = datetime.now(timezone.utc) + timedelta(hours=expires_hours)
 
@@ -8623,6 +8639,8 @@ TOOL_EXECUTORS.update(_notes_tools.TOOL_EXECUTORS)
 TOOL_EXECUTORS.update(_brain_tools.TOOL_EXECUTORS)
 TOOL_EXECUTORS.update(_pipeline_tools.TOOL_EXECUTORS)
 TOOL_EXECUTORS.update(_finance_tools.TOOL_EXECUTORS)
+TOOL_EXECUTORS.update(_skills_tools.TOOL_EXECUTORS)
+TOOL_EXECUTORS.update(_truth_tools.TOOL_EXECUTORS)
 
 
 # When a model passes its single string argument as plain text instead of a
@@ -8696,6 +8714,8 @@ _PRIMARY_ARG.update(_notes_tools.PRIMARY_ARGS)
 _PRIMARY_ARG.update(_brain_tools.PRIMARY_ARGS)
 _PRIMARY_ARG.update(_pipeline_tools.PRIMARY_ARGS)
 _PRIMARY_ARG.update(_finance_tools.PRIMARY_ARGS)
+_PRIMARY_ARG.update(_skills_tools.PRIMARY_ARGS)
+_PRIMARY_ARG.update(_truth_tools.PRIMARY_ARGS)
 
 
 # ── Brand + feature pass over the tool schemas ────────────────────────────────────
@@ -8724,6 +8744,8 @@ _FEATURE_TOOLS = {
     "brain_conversations": set(_brain_tools.CONVERSATION_TOOLS),
     "pipeline": set(_pipeline_tools.TOOL_EXECUTORS),
     "finance": set(_finance_tools.TOOL_EXECUTORS),
+    # Learned skills, and suggesting changes to company truth: one switch.
+    "skills": set(_skills_tools.TOOL_EXECUTORS) | set(_truth_tools.TOOL_EXECUTORS),
 }
 # A brand whose ERP is not Odoo advertises the generic names; the Odoo names
 # stay dispatchable for old conversation histories. PMI keeps the Odoo names.
@@ -8812,11 +8834,51 @@ def _db_error_hint(exc: BaseException) -> str:
     return "the database rejected the write."
 
 
+def _outside_loaded_skill(ctx: ToolContext, name: str) -> str | None:
+    """Refusal for a tool the skill being followed was not approved to use, or None.
+
+    A skill's scope is worked out from the tools it lists. Holding the turn to
+    that list is what stops a skill's wording from reaching further than the
+    scope it was approved at.
+    """
+    loaded = getattr(ctx, "active_skill", None)
+    if not loaded or name in (loaded.get("tools") or ()):
+        return None
+    from services import skill_scope
+
+    if skill_scope.tool_class(name) != skill_scope.CONSEQUENTIAL:
+        return None
+    return (
+        f'Refused: you are following the skill "{loaded.get("slug")}", which is not approved '
+        f"to use {name}. Nothing was done. Finish the skill's steps, then tell the user this "
+        "step is outside the skill and they can ask for it on its own. If the skill ought to "
+        "include it, propose that with save_skill; it will wait for approval."
+    )
+
+
+def _learning_nudge(ctx: ToolContext, name: str) -> str:
+    """A one-off reminder to write a long job down, when no skill was involved."""
+    try:
+        ctx.tool_calls = int(getattr(ctx, "tool_calls", 0) or 0) + 1
+    except AttributeError:
+        return ""
+    if (
+        ctx.tool_calls != _skills_tools.NUDGE_AFTER_TOOL_CALLS
+        or getattr(ctx, "skill_touched", False)
+        or "save_skill" not in TOOL_EXECUTORS
+    ):
+        return ""
+    return _skills_tools.LEARNING_NUDGE
+
+
 async def dispatch_tool(ctx: ToolContext, name: str, args: dict[str, Any]) -> str:
     """Execute a tool by name and return a string result for the model."""
     executor = TOOL_EXECUTORS.get(name)
     if executor is None:
         return f"Unknown tool: {name}"
+    refusal = _outside_loaded_skill(ctx, name)
+    if refusal:
+        return refusal
     primary = _PRIMARY_ARG.get(name)
     if primary and primary not in args and isinstance(args.get("input"), str):
         args = {**args, primary: args["input"]}
@@ -8840,6 +8902,8 @@ async def dispatch_tool(ctx: ToolContext, name: str, args: dict[str, Any]) -> st
     if isinstance(result, str) and result.startswith("Error:"):
         # WARNING so it reaches app.log (the file handler drops INFO)
         logger.warning("Tool %s returned error (args keys=%s): %s", name, sorted(args), result[:200])
+    if isinstance(result, str):
+        result += _learning_nudge(ctx, name)
     return result
 
 

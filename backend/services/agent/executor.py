@@ -37,6 +37,7 @@ from services.agent.guardrails import (
     HONESTY_CONTRACT,
     PERIOD_REPORT_NOTE,
     RESTRICTED_SOURCES_NOTE,
+    TRUTH_CONFLICT_NOTE,
     WRITING_STYLE_NOTE,
 )
 from services.agent.tools import TOOL_DEFINITIONS, ToolContext, artifact_links_for, dispatch_tool
@@ -263,12 +264,16 @@ from services.agent.notes_tools import RUNNING_LABELS as _NOTES_LABELS  # noqa: 
 from services.agent.brain_tools import RUNNING_LABELS as _BRAIN_LABELS  # noqa: E402
 from services.agent.pipeline_tools import RUNNING_LABELS as _PIPELINE_LABELS  # noqa: E402
 from services.agent.finance_tools import RUNNING_LABELS as _FINANCE_LABELS  # noqa: E402
+from services.agent.skills_tools import RUNNING_LABELS as _SKILLS_LABELS  # noqa: E402
+from services.agent.truth_tools import RUNNING_LABELS as _TRUTH_LABELS  # noqa: E402
 
 _TOOL_RUNNING_LABELS.update(_PROJECT_LABELS)
 _TOOL_RUNNING_LABELS.update(_NOTES_LABELS)
 _TOOL_RUNNING_LABELS.update(_BRAIN_LABELS)
 _TOOL_RUNNING_LABELS.update(_PIPELINE_LABELS)
 _TOOL_RUNNING_LABELS.update(_FINANCE_LABELS)
+_TOOL_RUNNING_LABELS.update(_SKILLS_LABELS)
+_TOOL_RUNNING_LABELS.update(_TRUTH_LABELS)
 
 
 def _tool_running_label(tool_name: str, args: dict) -> str:
@@ -712,7 +717,7 @@ class AgentExecutor:
         messages: list[dict[str, Any]] = [
             {
                 "role": "system",
-                "content": SYSTEM_PROMPT.format(today=today) + google_note + HONESTY_CONTRACT + RESTRICTED_SOURCES_NOTE + EDIT_GRANT_NOTE + EMAIL_FACT_CHECK_NOTE + PERIOD_REPORT_NOTE + WRITING_STYLE_NOTE + DOCUMENT_INFERENCE_NOTE,
+                "content": SYSTEM_PROMPT.format(today=today) + google_note + HONESTY_CONTRACT + RESTRICTED_SOURCES_NOTE + EDIT_GRANT_NOTE + EMAIL_FACT_CHECK_NOTE + PERIOD_REPORT_NOTE + WRITING_STYLE_NOTE + DOCUMENT_INFERENCE_NOTE + TRUTH_CONFLICT_NOTE,
             }
         ]
 
@@ -753,6 +758,14 @@ class AgentExecutor:
                 messages[0]["content"] += voice_ctx
         except Exception:  # noqa: BLE001 — writing voice is best-effort
             logger.exception("Failed to load writing voice profile")
+
+        # Approved procedures for recurring jobs, and how to write a new one down.
+        try:
+            from services import skills as skill_store
+
+            messages[0]["content"] += await skill_store.prompt_block_for(self.db, self.user_id)
+        except Exception:  # noqa: BLE001 — skills are best-effort context
+            logger.exception("Failed to load learned skills")
 
         # Inject any conversation reference-file attachments into the system prompt.
         try:

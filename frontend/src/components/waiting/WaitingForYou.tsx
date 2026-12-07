@@ -37,13 +37,18 @@ import {
   clearExpiredApprovals,
   listHubNotifications,
   listNotifications,
-  listPendingApprovals,
   markAllHubNotificationsRead,
   markAllNotificationsRead,
   markHubNotificationRead,
   markNotificationRead,
+  type ApprovalSource,
 } from "@/api/chat";
-import { ApprovalCard, TRUTH_REVIEW, useResolveApproval } from "@/components/approvals/ApprovalCard";
+import {
+  ApprovalCard,
+  decidedOnCardOnly,
+  useAllPendingApprovals,
+  useResolveApproval,
+} from "@/components/approvals/ApprovalCard";
 import { useHubRemote } from "@/hooks/useAllWork";
 import { formatAgo } from "@/lib/formatWhen";
 import { SUGGESTION_KIND_META, stripRoomPrefix } from "@/lib/suggestionKinds";
@@ -114,11 +119,7 @@ export function isWaitingTab(v: string | null | undefined): v is WaitingTab {
 
 /** Counts for badges. `total` is what the bell shows: decisions + suggestions + unread. */
 export function useWaitingCounts() {
-  const { data: approvals = [] } = useQuery({
-    queryKey: ["approvals", "pending"],
-    queryFn: () => listPendingApprovals(),
-    refetchInterval: 30_000,
-  });
+  const { approvals } = useAllPendingApprovals();
   const { rows: notifications } = useAllNotifications();
   const { data: suggestions = 0 } = useQuery({
     queryKey: ["assistant", "suggestions", "count"],
@@ -183,12 +184,15 @@ const TYPE_ICON: Record<string, React.ReactNode> = {
 function NotificationRow({
   notif,
   pendingApproval,
+  approvalSource,
   onMarkRead,
   onNavigate,
 }: {
   notif: Notification;
   /** True while the linked approval is still undecided. */
   pendingApproval: boolean;
+  /** Where that approval is kept, so the decision goes back there. */
+  approvalSource: ApprovalSource;
   onMarkRead: (n: Notification) => void;
   onNavigate: (path: string) => void;
 }) {
@@ -201,7 +205,7 @@ function NotificationRow({
     if (!notif.entity_id) return;
     setBusy(true);
     try {
-      const res = await resolve(notif.entity_id, approved);
+      const res = await resolve(notif.entity_id, approved, undefined, undefined, undefined, approvalSource);
       const exec = res.execution_result;
       setOutcome(
         !approved
@@ -359,11 +363,7 @@ export function WaitingForYou({ tab, onTabChange, limit, onNavigate, className }
   const navigate = useNavigate();
   const resolve = useResolveApproval();
 
-  const { data: approvals = [], isLoading: approvalsLoading } = useQuery({
-    queryKey: ["approvals", "pending"],
-    queryFn: () => listPendingApprovals(),
-    refetchInterval: 15_000,
-  });
+  const { approvals, isLoading: approvalsLoading } = useAllPendingApprovals(15_000);
   const { rows: notifications, isLoading: notificationsLoading } = useAllNotifications();
   const { data: suggestions = [], isLoading: suggestionsLoading } = useQuery({
     queryKey: ["assistant", "suggestions", "pending"],
@@ -377,14 +377,24 @@ export function WaitingForYou({ tab, onTabChange, limit, onNavigate, className }
     refetchInterval: 30_000,
   });
 
-  // A company-truth review is decided on its card, where the change can be
-  // read; it gets no one-tap buttons on its notification.
-  const pendingIds = useMemo(
-    () => new Set(approvals.filter((a) => a.intent_type !== TRUTH_REVIEW).map((a) => a.id)),
+  // A company-truth review, a skill and a suggested change to company truth
+  // are decided on their cards, where what is being decided can be read; they
+  // get no one-tap buttons on their notifications. The rest are kept with
+  // where they live, so a hub approval is decided on the hub.
+  const pendingSources = useMemo(
+    () =>
+      new Map<string, ApprovalSource>(
+        approvals
+          .filter((a) => !decidedOnCardOnly(a.intent_type))
+          .map((a) => [a.id, a.source ?? "local"]),
+      ),
     [approvals],
   );
   const unread = notifications.filter((n) => !n.is_read).length;
-  const expired = approvals.filter((a) => a.expires_at && new Date(a.expires_at) < new Date()).length;
+  // Clearing expired approvals only clears this computer's, so only those are counted.
+  const expired = approvals.filter(
+    (a) => a.source !== "hub" && a.expires_at && new Date(a.expires_at) < new Date(),
+  ).length;
 
   const refreshNotifications = () => {
     qc.invalidateQueries({ queryKey: ["notifications"] });
@@ -526,7 +536,9 @@ export function WaitingForYou({ tab, onTabChange, limit, onNavigate, className }
                 key={intent.id}
                 intent={intent}
                 compact
-                onResolve={(approved, reason, corrected) => resolve(intent.id, approved, reason, corrected)}
+                onResolve={(approved, reason, corrected, checklist) =>
+                  resolve(intent.id, approved, reason, corrected, checklist, intent.source)
+                }
               />
             ))}
             {more(approvals.length)}
@@ -563,7 +575,8 @@ export function WaitingForYou({ tab, onTabChange, limit, onNavigate, className }
               <NotificationRow
                 key={n.id}
                 notif={n}
-                pendingApproval={n.entity_type === "approval_intent" && !!n.entity_id && pendingIds.has(n.entity_id)}
+                pendingApproval={n.entity_type === "approval_intent" && !!n.entity_id && pendingSources.has(n.entity_id)}
+                approvalSource={(n.entity_id && pendingSources.get(n.entity_id)) || "local"}
                 onMarkRead={(row) => markReadMutation.mutate(row)}
                 onNavigate={go}
               />

@@ -7,6 +7,8 @@ export interface User {
   role: string;
   is_active: boolean;
   can_write_regulatory: boolean;
+  /** May sign the review checklist that lets a regulatory skill into use. */
+  quality_reviewer?: boolean;
   created_at: string;
 }
 
@@ -23,6 +25,7 @@ export interface UpdateUserRequest {
   is_active?: boolean;
   role?: string;
   can_write_regulatory?: boolean;
+  quality_reviewer?: boolean;
 }
 
 export interface InviteRequest {

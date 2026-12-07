@@ -31,6 +31,7 @@ class UserOut(BaseModel):
     role: str
     is_active: bool
     can_write_regulatory: bool = False
+    quality_reviewer: bool = False
     onboarding_complete: bool = False
     onboarding_version: int = 0
     created_at: datetime

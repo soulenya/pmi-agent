@@ -21,6 +21,7 @@ from services.agent.guardrails import (
     HONESTY_CONTRACT,
     PERIOD_REPORT_NOTE,
     RESTRICTED_SOURCES_NOTE,
+    TRUTH_CONFLICT_NOTE,
     WRITING_STYLE_NOTE,
 )
 
@@ -49,11 +50,15 @@ class BaseAgent:
 
     def _build_tools(self) -> list:
         from services.agent.v2.lc_tools import make_lc_tools
+        from services.agent.skills_tools import TOOL_EXECUTORS as skill_tools
+        from services.agent.truth_tools import TOOL_EXECUTORS as truth_tools
         from services.agent.tools import erp_tool_name
         all_tools = make_lc_tools(self.ctx)
         if not self.TOOLS:
             return all_tools
-        allowed = {erp_tool_name(n) for n in self.TOOLS}
+        # Every specialist may follow a learned skill, write one down, and
+        # flag company truth that looks out of date.
+        allowed = {erp_tool_name(n) for n in self.TOOLS} | set(skill_tools) | set(truth_tools)
         return [t for t in all_tools if t.name in allowed]
 
     def _system_message(
@@ -86,6 +91,7 @@ class BaseAgent:
             + PERIOD_REPORT_NOTE
             + WRITING_STYLE_NOTE
             + DOCUMENT_INFERENCE_NOTE
+            + TRUTH_CONFLICT_NOTE
             + (extra_context or "")
         )
 
