@@ -43,7 +43,7 @@ import {
   markHubNotificationRead,
   markNotificationRead,
 } from "@/api/chat";
-import { ApprovalCard, useResolveApproval } from "@/components/approvals/ApprovalCard";
+import { ApprovalCard, TRUTH_REVIEW, useResolveApproval } from "@/components/approvals/ApprovalCard";
 import { useHubRemote } from "@/hooks/useAllWork";
 import { formatAgo } from "@/lib/formatWhen";
 import { SUGGESTION_KIND_META, stripRoomPrefix } from "@/lib/suggestionKinds";
@@ -377,7 +377,12 @@ export function WaitingForYou({ tab, onTabChange, limit, onNavigate, className }
     refetchInterval: 30_000,
   });
 
-  const pendingIds = useMemo(() => new Set(approvals.map((a) => a.id)), [approvals]);
+  // A company-truth review is decided on its card, where the change can be
+  // read; it gets no one-tap buttons on its notification.
+  const pendingIds = useMemo(
+    () => new Set(approvals.filter((a) => a.intent_type !== TRUTH_REVIEW).map((a) => a.id)),
+    [approvals],
+  );
   const unread = notifications.filter((n) => !n.is_read).length;
   const expired = approvals.filter((a) => a.expires_at && new Date(a.expires_at) < new Date()).length;
 
@@ -521,7 +526,7 @@ export function WaitingForYou({ tab, onTabChange, limit, onNavigate, className }
                 key={intent.id}
                 intent={intent}
                 compact
-                onResolve={(approved, reason) => resolve(intent.id, approved, reason)}
+                onResolve={(approved, reason, corrected) => resolve(intent.id, approved, reason, corrected)}
               />
             ))}
             {more(approvals.length)}

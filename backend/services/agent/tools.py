@@ -3737,6 +3737,15 @@ async def execute_request_approval(ctx: ToolContext, args: dict[str, Any]) -> st
 
     if not title:
         return "Error: approval title must not be empty."
+    # Raised only by the edit itself, with the text it read from Drive: a review
+    # written by hand here could put any text into any file when it was rejected.
+    from services import company_context
+
+    if intent_type == company_context.TRUTH_REVIEW_INTENT:
+        return (
+            "Error: a company-truth review cannot be requested. It is raised by itself when "
+            "edit_drive_file changes a company-truth file."
+        )
 
     expires_at = datetime.now(timezone.utc) + timedelta(hours=expires_hours)
 
@@ -4808,7 +4817,17 @@ async def execute_request_drive_edit_permission(ctx: ToolContext, args: dict[str
         return f"Could not look up that Drive file: {exc}"
 
     name = meta.get("name") or file_id
+    from services import company_context
     from services.drive_policy import check_drive_target
+
+    # Company truth: only its owner is asked. Anyone else is told who to tell.
+    is_truth = await company_context.is_company_truth(ctx.db, file_id, meta.get("parents") or ())
+    if is_truth:
+        from models.db.user import User
+
+        asker = await ctx.db.get(User, ctx.user_id)
+        if asker is None or not company_context.may_change_company_truth(asker):
+            return company_context.truth_blocked_message()
 
     warning = await check_drive_target(ctx.db, file_id, False, name_hint=name)
     reason = str(args.get("reason", "")).strip()[:300]
@@ -4821,7 +4840,16 @@ async def execute_request_drive_edit_permission(ctx: ToolContext, args: dict[str
         "file_url": meta.get("url", ""),
         "reason": reason,
         "restricted": bool(warning),
+        "company_truth": is_truth,
     }
+    if is_truth:
+        return (
+            f'The user is now being asked whether to let you edit "{name}", which is company '
+            "truth. Nothing is granted unless they click Allow. It covers ONE edit to this one "
+            "file and ends when that edit is made, so make the whole change in a single "
+            "edit_drive_file call; the result then goes back to them for review. Stop here and "
+            "wait for their answer."
+        )
     return (
         f'The user is now being asked whether to let you edit "{name}". Nothing is '
         "granted unless they click Allow, and it covers only this one file. Stop here "
@@ -4908,6 +4936,7 @@ async def execute_edit_drive_file(ctx: ToolContext, args: dict[str, Any]) -> str
             all_occurrences=bool(args.get("all_occurrences")),
             source_file_id=source_file_id,
             source_ids=source_ids,
+            conversation_id=ctx.conversation_id,
         )
     except drive_edit.DriveEditError as exc:
         return str(exc)
@@ -4944,6 +4973,37 @@ async def execute_list_drive_edit_permissions(ctx: ToolContext, _args: dict[str,
         used = f", edited {g.edit_count}x" if g.edit_count else ", not edited yet"
         lines.append(f"- {g.file_name or g.file_id} (id={g.file_id}{used})")
     return "\n".join(lines)
+
+
+async def _audit_agent_action(
+    ctx: ToolContext,
+    event_type: str,
+    payload: dict[str, Any],
+    *,
+    entity_type: str | None = None,
+    entity_id: uuid.UUID | None = None,
+) -> str:
+    """Append something the assistant did to the tamper-evident audit log.
+
+    In a savepoint, so a record that cannot be written costs only itself: the
+    action it describes has already happened. Returns "" when the record is
+    written, otherwise a sentence for the tool result so the user is told.
+    """
+    from services.audit.logger import AuditLogger
+
+    try:
+        async with ctx.db.begin_nested():
+            await AuditLogger(ctx.db).log(
+                event_type,
+                actor_id=ctx.user_id,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                payload={**payload, "via": "assistant", "conversation_id": str(ctx.conversation_id)},
+            )
+    except Exception:  # noqa: BLE001 — reported in the tool result instead
+        logger.exception("Audit record %s could not be written", event_type)
+        return " The audit record for this could not be written: tell the user."
+    return ""
 
 
 async def execute_add_to_knowledge_base(ctx: ToolContext, args: dict[str, Any]) -> str:
@@ -5013,11 +5073,24 @@ async def execute_add_to_knowledge_base(ctx: ToolContext, args: dict[str, Any]) 
     await log_room_event(
         ctx.db, ctx.conversation_id, f'Imported "{doc.title}" into the Knowledge Base'
     )
+    unlogged = await _audit_agent_action(
+        ctx,
+        "knowledge_base.document_added",
+        {
+            "title": doc.title,
+            "source": "google_drive" if drive_ref else "generated_file",
+            "source_ref": drive_ref or gen_name,
+            "category": category,
+        },
+        entity_type="document",
+        entity_id=doc.id,
+    )
 
     return (
         f"Added to the Knowledge Base: \"{doc.title}\" [id={doc.id}"
         + (f", category={category}" if category else "")
         + "]. It is now searchable and citable."
+        + unlogged
     )
 
 
@@ -7365,7 +7438,7 @@ async def execute_create_docx(ctx: ToolContext, args: dict[str, Any]) -> str:
     return (
         f"Word document created and verified ({out_path.stat().st_size} bytes): "
         f"/api/files/{safe_name}" + logo_note + style_note
-        + await _maybe_drive(args, out_path, Path(filename).stem, native_word="Google Doc")
+        + await _maybe_drive(ctx, "create_docx", args, out_path, Path(filename).stem, native_word="Google Doc")
     )
 
 
@@ -7408,6 +7481,7 @@ async def execute_create_chart(ctx: ToolContext, args: dict[str, Any]) -> str:
     )
     if args.get("to_drive"):
         ok, msg = await _drive_upload_verified(
+            ctx, "create_chart",
             out_path, Path(filename).stem, str(args.get("folder_id") or "").strip() or None, convert=False
         )
         line += f"\n{msg}" if ok else f"\nNot on Drive: {msg} The image is still downloadable above."
@@ -7524,11 +7598,13 @@ async def execute_create_xlsx(ctx: ToolContext, args: dict[str, Any]) -> str:
         f"Spreadsheet created and verified ({counts['sheets']} sheet{'s' if counts['sheets'] != 1 else ''}, "
         f"{counts['rows']} data row{'s' if counts['rows'] != 1 else ''}, {out_path.stat().st_size} bytes): "
         f"/api/files/{safe_name}"
-        + await _maybe_drive(args, out_path, Path(filename).stem, native_word="Google Sheet")
+        + await _maybe_drive(ctx, "create_xlsx", args, out_path, Path(filename).stem, native_word="Google Sheet")
     )
 
 
-async def _maybe_drive(args: dict[str, Any], path: Path, drive_name: str, native_word: str) -> str:
+async def _maybe_drive(
+    ctx: ToolContext, tool: str, args: dict[str, Any], path: Path, drive_name: str, native_word: str
+) -> str:
     """Honour a create_* tool's ``to_drive`` argument. Returns text to append
     to the tool result ('' when no upload was asked for)."""
     mode = str(args.get("to_drive") or "").strip().lower()
@@ -7536,25 +7612,45 @@ async def _maybe_drive(args: dict[str, Any], path: Path, drive_name: str, native
         return ""
     convert = mode.startswith("google")
     folder_id = str(args.get("folder_id") or "").strip() or None
-    ok, msg = await _drive_upload_verified(path, drive_name, folder_id, convert)
+    ok, msg = await _drive_upload_verified(ctx, tool, path, drive_name, folder_id, convert)
     if not ok:
         return f"\nNot on Drive: {msg} The file is still downloadable above."
     return f"\n{msg}" if not convert else f"\nOpened as {native_word}: {msg}"
 
 
+async def _audit_drive_upload(
+    ctx: ToolContext, tool: str, path: Path, file_id: str, name: str, folder_id: str | None, convert: bool
+) -> str:
+    """Record a file the assistant put on Drive. Returns "" or a note for the tool result."""
+    return await _audit_agent_action(
+        ctx,
+        "drive.file_uploaded",
+        {
+            "tool": tool,
+            "drive_file_id": file_id,
+            "name": name,
+            "folder_id": folder_id or "",
+            "converted_to_google": convert,
+            "local_file": path.name,
+        },
+    )
+
+
 async def _drive_upload_verified(
-    path: Path, drive_name: str, folder_id: str | None, convert: bool
+    ctx: ToolContext, tool: str, path: Path, drive_name: str, folder_id: str | None, convert: bool
 ) -> tuple[bool, str]:
     """Upload a local file to Drive and read it back before claiming success.
 
     ``convert`` turns Office/text files into the native Google type. Returns
     ``(ok, message)``; on success the message carries the link and id — never
     reported without the read-back, which is what keeps fabricated Drive links
-    out of Gerry's answers.
+    out of Gerry's answers. A verified upload is written to the audit log, and
+    nothing is uploaded into the company truth folder.
     """
     import asyncio
     import mimetypes
 
+    from services import company_context
     from services.google_service import (
         drive_get_metadata,
         drive_import_attachment,
@@ -7564,6 +7660,8 @@ async def _drive_upload_verified(
 
     if not get_credentials():
         return False, "Google Workspace is not connected."
+    if folder_id and await company_context.is_company_truth(ctx.db, folder_id):
+        return False, company_context.TRUTH_FOLDER_MESSAGE
     loop = asyncio.get_event_loop()
     try:
         if convert:
@@ -7592,7 +7690,10 @@ async def _drive_upload_verified(
             "after upload. Treat as failed; do not report it as uploaded."
         )
     url = meta.get("url") or result.get("url") or "(no link returned)"
-    return True, f"'{meta.get('name', drive_name)}' is on Google Drive (id={file_id}). Link: {url}"
+    unlogged = await _audit_drive_upload(
+        ctx, tool, path, file_id, meta.get("name", drive_name), folder_id, convert
+    )
+    return True, f"'{meta.get('name', drive_name)}' is on Google Drive (id={file_id}). Link: {url}{unlogged}"
 
 
 async def execute_create_google_form(ctx: ToolContext, args: dict[str, Any]) -> str:
@@ -7680,7 +7781,7 @@ async def execute_upload_to_drive(ctx: ToolContext, args: dict[str, Any]) -> str
     if convert:
         drive_name = Path(drive_name).stem  # a native Google Doc has no extension
 
-    ok, msg = await _drive_upload_verified(path, drive_name, folder_id, convert)
+    ok, msg = await _drive_upload_verified(ctx, "upload_to_drive", path, drive_name, folder_id, convert)
     if not ok:
         return msg
     return ("Uploaded and verified as a native Google file: " if convert else "Uploaded and verified: ") + msg
@@ -7801,9 +7902,12 @@ async def execute_create_deck(ctx: ToolContext, args: dict[str, Any]) -> str:
             "upload. Treat as failed; do not report it as uploaded."
         )
 
+    unlogged = await _audit_drive_upload(
+        ctx, "create_deck", out_path, file_id, meta.get("name", drive_name), None, True
+    )
     return line + (
         f"\nOpened as Google Slides: {meta.get('url') or result.get('url') or '(no link)'} "
-        f"(id={file_id})"
+        f"(id={file_id}){unlogged}"
     )
 
 
@@ -8752,6 +8856,7 @@ _ARTIFACT_SPECS: dict[str, tuple[str, str, str]] = {
     "create_email_draft": ("Email draft saved", "/emails", "Open the email draft"),
     "create_task": ("Task created", "/tasks", "View the task"),
     "request_approval": ("Approval request submitted", "/approvals", "Review the approval"),
+    "edit_drive_file": ("waiting for the user's review", "/approvals", "Review the change"),
     "propose_odoo_write": ("queued for approval", "/approvals", "Review the approval"),
     "propose_erp_write": ("queued for approval", "/approvals", "Review the approval"),
     "create_workroom": ("created", "/workrooms", "Open the workroom"),

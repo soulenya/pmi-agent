@@ -72,8 +72,12 @@ export function usePendingApprovals(params?: {
 export function useResolveApproval() {
   const queryClient = useQueryClient();
   const mutation = useMutation({
-    mutationFn: ({ id, approved, reason }: { id: string; approved: boolean; reason?: string }) =>
-      resolveApproval(id, { approved, rejection_reason: reason }),
+    mutationFn: ({ id, approved, reason, correctedText }: {
+      id: string;
+      approved: boolean;
+      reason?: string;
+      correctedText?: string;
+    }) => resolveApproval(id, { approved, rejection_reason: reason, corrected_text: correctedText }),
     onSuccess: (result, { approved }) => {
       pushApprovalOutcomeToast(result, approved);
       queryClient.invalidateQueries({ queryKey: ["approvals"] });
@@ -82,18 +86,39 @@ export function useResolveApproval() {
       if (result.intent_type === "refresh_document") {
         queryClient.invalidateQueries({ queryKey: ["documents"] });
       }
+      if (result.intent_type === TRUTH_REVIEW) {
+        queryClient.invalidateQueries({ queryKey: ["drive-edit-grants"] });
+      }
     },
   });
-  return (id: string, approved: boolean, reason?: string) =>
-    mutation.mutateAsync({ id, approved, reason });
+  return (id: string, approved: boolean, reason?: string, correctedText?: string) =>
+    mutation.mutateAsync({ id, approved, reason, correctedText });
 }
+
+/** The owner's review of an edit Gerry made to a company-truth file. */
+export const TRUTH_REVIEW = "truth_edit_review";
 
 /** What the two buttons do, in the words of the thing being decided. */
 export function approvalActionLabels(intentType: string): { approve: string; approving: string; reject: string } {
   if (intentType === "refresh_document") {
     return { approve: "Update from Drive", approving: "Updating…", reject: "Keep my copy" };
   }
+  if (intentType === TRUTH_REVIEW) {
+    return { approve: "Keep the change", approving: "Keeping…", reject: "Undo the change" };
+  }
   return { approve: "Approve", approving: "Approving…", reject: "Reject" };
+}
+
+/** Lines that are in one version and not the other, in their own order. */
+function changedLines(before: string, after: string): { removed: string[]; added: string[] } {
+  const b = before.split(/\r?\n/);
+  const a = after.split(/\r?\n/);
+  const inBefore = new Set(b);
+  const inAfter = new Set(a);
+  return {
+    removed: b.filter((line) => line.trim() && !inAfter.has(line)),
+    added: a.filter((line) => line.trim() && !inBefore.has(line)),
+  };
 }
 
 /** Friendly preview for an approval payload. Renders email intents as a
@@ -150,6 +175,54 @@ export function PayloadPreview({ intentType, payload }: {
       </div>
     );
   }
+  if (intentType === TRUTH_REVIEW) {
+    const name = pick(payload, ["file_name"]);
+    const url = pick(payload, ["file_url"]);
+    const before = pick(payload, ["before"]) ?? "";
+    const after = pick(payload, ["after"]) ?? "";
+    const { removed, added } = changedLines(before, after);
+    return (
+      <div className="mb-3 rounded-lg border bg-muted/40 text-sm">
+        <div className="flex gap-2 border-b px-3 py-2">
+          <span className="w-16 shrink-0 font-medium text-muted-foreground">File</span>
+          <span className="min-w-0 break-all">
+            {url ? (
+              <a href={url} target="_blank" rel="noopener noreferrer" className="text-primary underline">
+                {name ?? "Open in Drive"} ↗
+              </a>
+            ) : (
+              name ?? "—"
+            )}
+          </span>
+        </div>
+        {removed.length > 0 && (
+          <div className="border-b px-3 py-2">
+            <p className="mb-1 text-xs font-medium text-muted-foreground">Was</p>
+            <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-red-50 px-2 py-1.5 text-xs leading-relaxed text-red-900 dark:bg-red-950/30 dark:text-red-200">
+              {removed.join("\n")}
+            </div>
+          </div>
+        )}
+        {added.length > 0 && (
+          <div className="border-b px-3 py-2">
+            <p className="mb-1 text-xs font-medium text-muted-foreground">Now</p>
+            <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-green-50 px-2 py-1.5 text-xs leading-relaxed text-green-900 dark:bg-green-950/30 dark:text-green-200">
+              {added.join("\n")}
+            </div>
+          </div>
+        )}
+        <details className="border-b px-3 py-2 text-xs">
+          <summary className="cursor-pointer text-muted-foreground">The whole file as it reads now</summary>
+          <div className="mt-1.5 max-h-64 overflow-y-auto whitespace-pre-wrap leading-relaxed">{after}</div>
+        </details>
+        <div className="px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+          The change is already in Google Drive, and Gerry&rsquo;s permission for this file has
+          ended. Keep the change accepts it. Undo the change puts the file back, or takes your
+          own wording, and asks you why.
+        </div>
+      </div>
+    );
+  }
   if (intentType === "send_email" || intentType === "send_message") {
     const to = pick(payload, ["recipient_email", "recipient", "to", "recipient_name"]);
     const subject = pick(payload, ["subject", "title"]);
@@ -185,7 +258,7 @@ export function PayloadPreview({ intentType, payload }: {
 
 export function ApprovalCard({ intent, onResolve, compact = false }: {
   intent: ApprovalIntent;
-  onResolve: (approved: boolean, reason?: string) => Promise<ApprovalIntent>;
+  onResolve: (approved: boolean, reason?: string, correctedText?: string) => Promise<ApprovalIntent>;
   /** Tighter paddings/body clamp for drawer + inline placements. */
   compact?: boolean;
 }) {
@@ -196,6 +269,10 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
   const [resolving, setResolving] = useState(false);
 
   const isEmail = intent.intent_type === "send_email" || intent.intent_type === "send_message";
+  const isTruthReview = intent.intent_type === TRUTH_REVIEW;
+  const editedText = pick(intent.intent_payload, ["after"]) ?? "";
+  const [ownWording, setOwnWording] = useState("");
+  const hasOwnWording = isTruthReview && ownWording.trim() !== "" && ownWording !== editedText;
   const labels = approvalActionLabels(intent.intent_type);
   const [editing, setEditing] = useState(false);
   const [editTo, setEditTo] = useState("");
@@ -229,10 +306,10 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
   const expiresAt = intent.expires_at ? new Date(intent.expires_at) : null;
   const isExpired = expiresAt !== null && expiresAt < new Date();
 
-  const handleResolve = async (approved: boolean, reason?: string) => {
+  const handleResolve = async (approved: boolean, reason?: string, correctedText?: string) => {
     setResolving(true);
     try {
-      const result = await onResolve(approved, reason);
+      const result = await onResolve(approved, reason, correctedText);
       if (result.execution_result) {
         setExecutionResult(result.execution_result);
       }
@@ -250,7 +327,9 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             {intent.intent_type === "refresh_document"
               ? "Knowledge Base source changed"
-              : intent.intent_type.replace(/_/g, " ")}
+              : isTruthReview
+                ? "Company truth edited"
+                : intent.intent_type.replace(/_/g, " ")}
           </span>
           <p className="mt-0.5 font-medium">{intent.intent_title}</p>
           {intent.intent_description && (
@@ -360,7 +439,7 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
             {executionResult.status === "executed"
               ? <><CheckCircle2 className="h-3.5 w-3.5" /> Action executed successfully</>
               : executionResult.status === "error"
-              ? <><XCircle className="h-3.5 w-3.5" /> Execution failed—action was still approved</>
+              ? <><XCircle className="h-3.5 w-3.5" /> {isTruthReview ? "It could not be completed" : "Execution failed—action was still approved"}</>
               : <><AlertCircle className="h-3.5 w-3.5" /> {String(executionResult.detail ?? "No automated action")}</>}
           </p>
           {executionResult.status === "error" && executionResult.detail != null && (
@@ -389,18 +468,36 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
               <textarea
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
-                placeholder="Reason for rejection (optional)"
-                rows={2}
+                placeholder={
+                  isTruthReview
+                    ? "What is wrong with this change? Gerry reads your reason before he tries again."
+                    : "Reason for rejection (optional)"
+                }
+                rows={isTruthReview ? 3 : 2}
                 className="w-full resize-none rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
               />
+              {isTruthReview && (
+                <label className="block text-xs font-medium text-muted-foreground">
+                  What the file should say. Leave it as it is to put back what was there before
+                  the edit; change it to save your own wording instead.
+                  <textarea
+                    value={ownWording}
+                    onChange={(e) => setOwnWording(e.target.value)}
+                    rows={compact ? 8 : 12}
+                    className="mt-1 w-full resize-y rounded-md border bg-background px-3 py-2 font-mono text-xs leading-relaxed text-foreground outline-none focus:ring-2 focus:ring-ring"
+                  />
+                </label>
+              )}
               <div className="flex gap-2">
                 <button
-                  disabled={resolving}
-                  onClick={() => handleResolve(false, rejectReason || undefined)}
+                  disabled={resolving || (isTruthReview && !rejectReason.trim())}
+                  onClick={() =>
+                    handleResolve(false, rejectReason || undefined, hasOwnWording ? ownWording : undefined)
+                  }
                   className="flex items-center gap-1.5 rounded-md bg-destructive px-3 py-1.5 text-sm font-medium text-destructive-foreground disabled:opacity-50"
                 >
                   <ShieldX className="h-4 w-4" />
-                  Confirm {labels.reject.toLowerCase()}
+                  {hasOwnWording ? "Save my wording" : `Confirm ${labels.reject.toLowerCase()}`}
                 </button>
                 <button
                   onClick={() => setShowRejectBox(false)}
@@ -432,7 +529,10 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
               )}
               <button
                 disabled={resolving}
-                onClick={() => setShowRejectBox(true)}
+                onClick={() => {
+                  if (isTruthReview) setOwnWording(editedText);
+                  setShowRejectBox(true);
+                }}
                 className="flex items-center gap-1.5 rounded-md border px-4 py-1.5 text-sm font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
               >
                 <ShieldX className="h-4 w-4" />

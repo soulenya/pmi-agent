@@ -985,8 +985,8 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
                   key={intent.id}
                   intent={intent}
                   compact
-                  onResolve={(approved, reason) =>
-                    resolveChatApproval(intent.id, approved, reason)
+                  onResolve={(approved, reason, corrected) =>
+                    resolveChatApproval(intent.id, approved, reason, corrected)
                   }
                 />
               ))}

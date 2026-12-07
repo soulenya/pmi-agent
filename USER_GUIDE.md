@@ -1266,6 +1266,14 @@ What she can edit this way: **Google Docs** (append, find-and-replace, or rewrit
 
 **Drafts and the QMS folder.** Gerry normally refuses to open anything with "draft" in its name or anything inside the QMS folder. Allowing her to edit such a file lifts that block for that file alone — she can read it and work on it without asking again, because you already named it and clicked Allow. The folder around it, its neighbours and every other draft stay restricted, she still won't cite it as a source in unrelated work, and revoking the permission restores the block straight away.
 
+**Company truth is different.** The files in the Company Truth folder are what every Gerry is told on every question, so only the company's administrator can have them changed.
+
+- **If you are anyone else**, Gerry will not ask for permission and nothing can grant it. She tells you so and suggests you let the administrator know which entry looks out of date, what the newer information is and where it came from. She can draft that message.
+- **If you are the administrator**, Gerry asks as usual, but **Allow one edit** covers a single edit to that one file and then ends. The edit goes into Drive, and a card titled **Company truth edited** appears in **Waiting for you → Approvals** showing what the file said and what it says now. **Keep the change** accepts it. **Undo the change** opens a box where you say what is wrong; leave the text below as it is to put the file back, or change it to save your own wording. Gerry reads your reason before she tries again, and she has to ask permission again to do so.
+- Gerry cannot copy a company-truth file or put a new file into the Company Truth folder. A new section is added in Drive by the administrator.
+
+Every company-truth edit and every decision on one is in the Audit Trail.
+
 **A note on which files qualify.** Google gives Little Gerry write access to files it created itself. If you allow editing on a file that came from elsewhere and Google refuses, reconnect Google Workspace in Settings and tick every permission box — that widens access to your whole Drive. Google can only widen permissions during a fresh connection, never on a refresh.
 
 ### Disconnecting

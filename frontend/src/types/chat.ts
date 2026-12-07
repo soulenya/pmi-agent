@@ -98,6 +98,8 @@ export interface ApprovalIntent {
 export interface ResolveApprovalRequest {
   approved: boolean;
   rejection_reason?: string;
+  /** Rejecting a company-truth edit: the wording its owner wants instead. */
+  corrected_text?: string;
 }
 
 // ── Notifications ─────────────────────────────────────────────────────────────

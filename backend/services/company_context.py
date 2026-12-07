@@ -78,6 +78,70 @@ async def get_drive_file_id(db: AsyncSession) -> str:
     return (app_settings.company_context_drive_file_id or "").strip()
 
 
+# The approval the owner reviews each company-truth edit with (IntentType.TRUTH_EDIT_REVIEW).
+TRUTH_REVIEW_INTENT = "truth_edit_review"
+
+
+def truth_owner_email() -> str:
+    """The one person who changes company truth: the brand's administrator."""
+    from config import settings as app_settings
+
+    return (app_settings.admin_email or "").strip().lower()
+
+
+def may_change_company_truth(user) -> bool:
+    """Only the brand's administrator. A local 'admin' role is not enough: the
+    first account on any install has that."""
+    owner = truth_owner_email()
+    return bool(owner) and (getattr(user, "email", "") or "").strip().lower() == owner
+
+
+def truth_blocked_message() -> str:
+    """What the assistant is told when anyone else reaches for company truth with a write."""
+    owner = truth_owner_email() or "the administrator"
+    return (
+        f"BLOCKED: that is company truth, and only {owner} changes it. Nothing was changed "
+        "and no permission was requested. Tell the user so, and recommend they notify "
+        f"{owner}: which entry looks wrong or out of date, what the newer information says "
+        "and where it came from. Offer to draft that message for them (create_email_draft). "
+        "Do not look for another way to change it."
+    )
+
+
+TRUTH_FOLDER_MESSAGE = (
+    "BLOCKED: that would add a file to the company truth folder, where every file becomes "
+    "part of what every assistant is told. A new section is added by the administrator in "
+    "Google Drive; an existing section can be edited here with their permission. Nothing "
+    "was created."
+)
+
+
+async def company_truth_ids(db: AsyncSession) -> set[str]:
+    """Drive ids that are company truth: the configured file or folder, and every
+    file the last sync found in that folder (read as a section or skipped)."""
+    ids: set[str] = set()
+    root = await get_drive_file_id(db)
+    if root:
+        ids.add(root)
+    for section in await get_sections_manifest(db):
+        file_id = str(section.get("file_id") or "").strip() if isinstance(section, dict) else ""
+        if file_id:
+            ids.add(file_id)
+    return ids
+
+
+async def is_company_truth(db: AsyncSession, file_id: str, parents=()) -> bool:
+    """Whether a Drive id is company truth or sits directly in the truth folder.
+
+    ``parents`` are the file's Drive parents, when the caller has them: they
+    catch a file put in the folder since the last sync.
+    """
+    if not file_id:
+        return False
+    ids = await company_truth_ids(db)
+    return file_id in ids or any(p in ids for p in parents or ())
+
+
 async def get_company_context(db: AsyncSession) -> str:
     """Return the formatted company-context block for injection into an agent's
     system prompt, from the local cache, or "" if none is cached yet.

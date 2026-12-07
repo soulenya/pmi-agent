@@ -7,6 +7,8 @@ export interface DriveEditRequest {
   file_url?: string;
   reason?: string;
   restricted?: boolean;
+  /** One of the company-truth files: permission is for a single edit. */
+  company_truth?: boolean;
 }
 
 interface Props {
@@ -68,11 +70,22 @@ export default function ConfirmDriveEditModal({
           </div>
         )}
 
-        <p className="mb-5 text-xs text-muted-foreground">
-          This covers <span className="font-semibold text-foreground">this file only</span> — every
-          other document needs its own permission. Changes go straight into Google Drive, where
-          File → Version history can undo them. Revoke any time in Settings.
-        </p>
+        {request.company_truth ? (
+          <div className="mb-5 flex items-start gap-2 rounded-lg border border-amber-400/70 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-900/20 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              This file is <span className="font-semibold">company truth</span>. Allowing covers one
+              edit to this file, then the permission ends. The edit goes straight into Google Drive,
+              and you are then asked to keep it or undo it.
+            </span>
+          </div>
+        ) : (
+          <p className="mb-5 text-xs text-muted-foreground">
+            This covers <span className="font-semibold text-foreground">this file only</span> — every
+            other document needs its own permission. Changes go straight into Google Drive, where
+            File → Version history can undo them. Revoke any time in Settings.
+          </p>
+        )}
 
         {error && (
           <p className="mb-4 rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive">
@@ -86,7 +99,7 @@ export default function ConfirmDriveEditModal({
             disabled={busy}
             className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
           >
-            {busy ? "Granting…" : "Allow edits to this file"}
+            {busy ? "Granting…" : request.company_truth ? "Allow one edit" : "Allow edits to this file"}
           </button>
           <button
             onClick={onDeny}

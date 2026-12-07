@@ -137,6 +137,9 @@ class ApprovalOut(BaseModel):
 class ResolveApprovalRequest(BaseModel):
     approved: bool
     rejection_reason: str | None = Field(None, max_length=1000)
+    # Rejecting a company-truth edit: the text its owner wants the file to hold
+    # instead. Left out, the file goes back to what it held before the edit.
+    corrected_text: str | None = Field(None, max_length=40_000)
 
 
 class EditApprovalRequest(BaseModel):

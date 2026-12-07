@@ -238,6 +238,11 @@ provisioning) are written to an **append-only audit log** with a
   is detectable.
 - Login events also capture IP address and user-agent for forensic context
   ([backend/routers/auth.py](backend/routers/auth.py#L160-L188)).
+- What the assistant does on its own is recorded too, with the person it acted
+  for and the conversation: a document it adds to the Knowledge Base
+  (`knowledge_base.document_added`), a file it puts on Google Drive
+  (`drive.file_uploaded`), and every edit to a company-truth file with the
+  owner's decision on it (`company_truth.edited`, `company_truth.review_*`).
 
 ---
 

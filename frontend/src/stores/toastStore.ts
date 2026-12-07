@@ -60,6 +60,14 @@ export function pushApprovalOutcomeToast(
     else push("success", `Approved — ${doc}`);
     return;
   }
+  if (result.intent_type === "truth_edit_review") {
+    const file = title.replace(/^Review the change to company truth:\s*/i, "");
+    const detail = String(exec?.detail ?? "");
+    if (exec?.status === "error") push("error", detail || `Couldn't finish the review of ${file}.`, 12000);
+    else if (approved) push("success", detail || `Kept the change to ${file}.`);
+    else push("info", detail || `Undid the change to ${file}.`);
+    return;
+  }
   if (!approved) {
     push("info", `Rejected — ${title}`);
   } else if (exec?.status === "executed") {

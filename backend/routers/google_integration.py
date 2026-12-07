@@ -1599,14 +1599,26 @@ async def create_drive_edit_permission(
     except RuntimeError as exc:
         raise HTTPException(401, str(exc))
 
-    g = await drive_edit.grant(
-        db,
-        current_user.id,
-        file_id,
-        file_name=meta.get("name", ""),
-        mime_type=meta.get("mimeType", ""),
-        file_url=meta.get("url", ""),
-    )
+    try:
+        g = await drive_edit.grant(
+            db,
+            current_user.id,
+            file_id,
+            file_name=meta.get("name", ""),
+            mime_type=meta.get("mimeType", ""),
+            file_url=meta.get("url", ""),
+            parents=meta.get("parents") or (),
+        )
+    except drive_edit.DriveEditError:
+        # Company truth, and this is not its owner.
+        from services import company_context
+
+        owner = company_context.truth_owner_email() or "the administrator"
+        raise HTTPException(
+            403,
+            f"That file is company truth, and only {owner} can let Gerry edit it. "
+            f"Tell {owner} what looks wrong and where the newer information came from.",
+        )
     await db.commit()
     return _grant_json(g)
 

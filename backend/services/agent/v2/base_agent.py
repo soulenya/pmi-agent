@@ -15,6 +15,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from services.agent.guardrails import (
+    DOCUMENT_INFERENCE_NOTE,
     EDIT_GRANT_NOTE,
     EMAIL_FACT_CHECK_NOTE,
     HONESTY_CONTRACT,
@@ -84,6 +85,7 @@ class BaseAgent:
             + EMAIL_FACT_CHECK_NOTE
             + PERIOD_REPORT_NOTE
             + WRITING_STYLE_NOTE
+            + DOCUMENT_INFERENCE_NOTE
             + (extra_context or "")
         )
 

@@ -113,6 +113,264 @@ async def list_grants(
     return list((await db.execute(stmt.order_by(DriveEditGrant.granted_at.desc()))).scalars())
 
 
+# ── company truth ─────────────────────────────────────────────────────────
+#
+# Its owner alone changes it. Permission for one of its files is asked for like
+# any other, but only the owner can give it, it covers one edit and ends with
+# it, and that edit goes back in front of the owner as an approval.
+
+TRUTH_COPY_MESSAGE = (
+    "BLOCKED: a copy of a company-truth file lands beside it in the truth folder, where "
+    "it would become a section of its own. Nothing was created. To draft a change, read "
+    "the file and write the draft somewhere else."
+)
+
+
+async def _is_truth(db: AsyncSession, file_id: str, parents=()) -> bool:
+    from services import company_context
+
+    return await company_context.is_company_truth(db, file_id, parents)
+
+
+async def _require_truth_owner(db: AsyncSession, user_id: uuid.UUID) -> None:
+    from models.db.user import User
+    from services import company_context
+
+    user = await db.get(User, user_id)
+    if user is None or not company_context.may_change_company_truth(user):
+        raise DriveEditError(company_context.truth_blocked_message())
+
+
+def _is_truth_text(mime: str) -> bool:
+    """The kinds of file the company-truth sync reads as a section."""
+    return mime == DOC_MIME or mime.startswith("text/")
+
+
+def _plain(text: str) -> str:
+    # What Drive exports from a Google Doc carries a byte-order mark and CRLFs.
+    return (text or "").lstrip("\ufeff").replace("\r\n", "\n")
+
+
+async def _read_text(file_id: str) -> str:
+    from services import google_service as gs
+
+    result = await asyncio.get_event_loop().run_in_executor(
+        None, lambda: gs.drive_get_content(file_id, max_chars=None)
+    )
+    return str(result.get("content") or "")
+
+
+async def _write_text(file_id: str, mime: str, text: str) -> None:
+    from services import google_service as gs
+
+    loop = asyncio.get_event_loop()
+    if mime == DOC_MIME:
+        await loop.run_in_executor(None, lambda: gs.docs_overwrite_text(file_id, _plain(text)))
+    else:
+        await loop.run_in_executor(
+            None, lambda: gs.drive_update_bytes(file_id, text.encode("utf-8"), mime or "text/plain")
+        )
+
+
+def _digest(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+async def _finish_truth_edit(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    row: DriveEditGrant,
+    meta: dict,
+    mode: str,
+    summary: str,
+    before: str,
+    conversation_id: uuid.UUID | None,
+) -> str:
+    """End the permission and raise the owner's review of an edit that is now live.
+
+    An edit that cannot be put up for review is put back: there is no way to
+    change company truth that skips the review.
+    """
+    from brand import get_brand
+    from repositories.conversation_repo import ApprovalRepository
+    from services import company_context
+    from services.audit.logger import AuditLogger
+
+    file_id = row.file_id
+    mime = meta.get("mimeType", "")
+    name = meta.get("name") or row.file_name or file_id
+    try:
+        after = await _read_text(file_id)
+        if after == before:
+            return (
+                f'No change: "{name}" reads exactly as it did before. '
+                "Your permission for it still stands."
+            )
+        async with db.begin_nested():
+            payload = {
+                "file_id": file_id,
+                "file_name": name,
+                "file_url": meta.get("url", ""),
+                "mime_type": mime,
+                "mode": mode,
+                "summary": summary,
+                "before": before,
+                "after": after,
+            }
+            if conversation_id is not None:
+                payload["conversation_id"] = str(conversation_id)
+            intent = await ApprovalRepository(db).create(
+                user_id=user_id,
+                intent_type=company_context.TRUTH_REVIEW_INTENT,
+                intent_title=f"Review the change to company truth: {name}"[:500],
+                intent_description=(
+                    f"{get_brand().assistant_name} edited this company-truth file with your "
+                    f"permission ({summary}). Keep it, or undo it and say why."
+                ),
+                intent_payload=payload,
+                risk_level="high",
+            )
+            await AuditLogger(db).log(
+                "company_truth.edited",
+                actor_id=user_id,
+                entity_type="approval_intent",
+                entity_id=intent.id,
+                payload={
+                    "file_id": file_id,
+                    "file_name": name,
+                    "mode": mode,
+                    "summary": summary,
+                    "before_sha256": _digest(before),
+                    "after_sha256": _digest(after),
+                    "via": "assistant",
+                },
+            )
+    except Exception as exc:  # noqa: BLE001 — an unreviewed edit must not stand
+        logger.exception("Company truth edit to %s could not be put up for review", file_id)
+        try:
+            await _write_text(file_id, mime, before)
+        except Exception as undo_exc:  # noqa: BLE001
+            logger.exception("Company truth edit to %s could not be undone", file_id)
+            raise DriveEditError(
+                f'The edit to "{name}" is LIVE in Google Drive but could not be put up for '
+                "review, and putting the file back failed too. Tell the user now: they "
+                "should check the file and restore it from File → Version history."
+            ) from undo_exc
+        raise DriveEditError(
+            f'The edit to "{name}" could not be put up for review ({exc}), so it was '
+            "undone. The file holds what it held before."
+        ) from exc
+
+    # The permission was for this edit.
+    row.status = "revoked"
+    row.revoked_at = datetime.now(timezone.utc)
+    await db.flush()
+    return (
+        f'Edited "{name}" — {summary}. This is company truth, so two things follow. Your '
+        "permission for this file has ended: ask again before any further change to it. And "
+        f"the change is waiting for the user's review (id={intent.id}): tell them it is on "
+        'the Approvals page, where "Keep the change" accepts it and "Undo the change" puts '
+        "the file back or takes their own wording. Until they keep it, answer from company "
+        "truth as it was."
+    )
+
+
+async def settle_truth_review(
+    db: AsyncSession,
+    user,
+    intent,
+    *,
+    keep: bool,
+    reason: str = "",
+    corrected_text: str | None = None,
+) -> dict:
+    """Carry out the owner's decision on a company-truth edit. Returns an execution result.
+
+    Keeping it refreshes this install's copy. Rejecting it writes the owner's
+    own wording when they gave one, otherwise what the file held before; a file
+    that has changed in Drive since the edit is left as it is.
+    """
+    from services import company_context
+    from services.audit.logger import AuditLogger
+
+    payload = intent.intent_payload or {}
+    file_id = str(payload.get("file_id") or "")
+    mime = str(payload.get("mime_type") or "")
+    name = str(payload.get("file_name") or file_id)
+    before = str(payload.get("before") or "")
+    after = str(payload.get("after") or "")
+
+    def _result(status: str, detail: str) -> dict:
+        return {"status": status, "action": company_context.TRUTH_REVIEW_INTENT, "detail": detail}
+
+    if not company_context.may_change_company_truth(user):
+        return _result("error", "Only the administrator decides on changes to company truth.")
+
+    outcome = "kept"
+    written: str | None = None
+    if not keep:
+        if not file_id:
+            return _result("error", "This review names no file, so nothing was written.")
+        try:
+            current = await _read_text(file_id)
+            if current != after:
+                outcome = "superseded"
+            else:
+                mine = corrected_text if corrected_text is not None and corrected_text.strip() else None
+                if mine is not None and _plain(mine) != _plain(after):
+                    outcome, written = "corrected", mine
+                else:
+                    outcome, written = "undone", before
+                await _write_text(file_id, mime, written)
+        except Exception as exc:  # noqa: BLE001 — reported to the owner, not swallowed
+            logger.exception("Company truth review for %s could not be carried out", file_id)
+            return _result(
+                "error",
+                f'"{name}" could not be changed back ({exc}). It still holds the edit: restore '
+                "it in Google Drive with File → Version history.",
+            )
+
+    refreshed = await company_context.sync_company_context_from_drive(db)
+    await AuditLogger(db).log(
+        f"company_truth.review_{outcome}",
+        actor_id=user.id,
+        entity_type="approval_intent",
+        entity_id=intent.id,
+        payload={
+            "file_id": file_id,
+            "file_name": name,
+            "reason": reason,
+            "written_sha256": _digest(written) if written is not None else None,
+        },
+    )
+    await db.commit()
+
+    stale = (
+        ""
+        if refreshed
+        else " This computer's copy could not be refreshed from Drive; refresh company truth in Settings."
+    )
+    if outcome == "superseded":
+        return _result(
+            "error",
+            f'"{name}" has changed in Google Drive since this edit, so nothing was written. '
+            "It stands as it is in Drive now." + stale,
+        )
+    plain_note = (
+        " A Google Doc is written back as plain text; File → Version history has the formatting."
+        if written is not None and mime == DOC_MIME
+        else ""
+    )
+    detail = {
+        "kept": f'Kept. "{name}" is company truth as edited.',
+        "undone": f'Undone. "{name}" holds what it held before the edit.',
+        "corrected": f'"{name}" now holds your wording.',
+    }[outcome]
+    return _result("executed", detail + plain_note + stale)
+
+
 async def grant(
     db: AsyncSession,
     user_id: uuid.UUID,
@@ -121,8 +379,15 @@ async def grant(
     file_name: str = "",
     mime_type: str = "",
     file_url: str = "",
+    parents=(),
 ) -> DriveEditGrant:
-    """Grant (or re-activate) write access to one file. User action only."""
+    """Grant (or re-activate) write access to one file. User action only.
+
+    Raises ``DriveEditError`` for a company-truth file unless the user is its
+    owner. ``parents`` are the file's Drive folders, when the caller has them.
+    """
+    if await _is_truth(db, file_id, parents):
+        await _require_truth_owner(db, user_id)
     row = (
         await db.execute(
             select(DriveEditGrant).where(
@@ -641,6 +906,8 @@ async def copy_file(db: AsyncSession, user_id: uuid.UUID, file_id: str, name: st
     from services import google_service as gs
 
     meta = await _meta(file_id)
+    if await _is_truth(db, file_id, meta.get("parents") or ()):
+        raise DriveEditError(TRUTH_COPY_MESSAGE)
     source_name = meta.get("name") or file_id
     if meta.get("mimeType") == "application/vnd.google-apps.folder":
         raise DriveEditError(f'"{source_name}" is a folder. Copy one file at a time.')
@@ -701,6 +968,8 @@ async def convert_to_google(
     from services import google_service as gs
 
     meta = await _meta(file_id)
+    if await _is_truth(db, file_id, meta.get("parents") or ()):
+        raise DriveEditError(TRUTH_COPY_MESSAGE)
     mime = meta.get("mimeType", "")
     name = meta.get("name") or file_id
     if mime in (DOC_MIME, SHEET_MIME, SLIDES_MIME):
@@ -919,15 +1188,25 @@ async def apply_edit(
     all_occurrences: bool = False,
     source_file_id: str = "",
     source_ids: list[str] | None = None,
+    conversation_id: uuid.UUID | None = None,
 ) -> str:
     """Perform one edit on a granted Drive file and return a summary line.
 
     Raises ``DriveEditError`` when there is no active grant, when the mode does
     not suit the file type, or when Google rejects the write.
+
+    A company-truth file is edited only for its owner, the grant ends with the
+    edit, and the edit is raised as an approval for the owner to review
+    (``conversation_id`` shows it in that chat).
     """
     from googleapiclient.errors import HttpError
 
     from services import google_service as gs
+
+    # Before the grant, so anyone else is told why and not to ask for permission.
+    is_truth = await _is_truth(db, file_id)
+    if is_truth:
+        await _require_truth_owner(db, user_id)
 
     row = await get_active_grant(db, user_id, file_id)
     if row is None:
@@ -948,6 +1227,19 @@ async def apply_edit(
 
     def _run(fn):
         return loop.run_in_executor(None, fn)
+
+    # A file put in the truth folder since the last sync is truth as well.
+    if not is_truth and await _is_truth(db, file_id, meta.get("parents") or ()):
+        is_truth = True
+        await _require_truth_owner(db, user_id)
+    truth_before: str | None = None
+    if is_truth:
+        if not _is_truth_text(mime):
+            raise DriveEditError(
+                f'"{name}" is in the company truth folder but is not a text section, so it '
+                "is not edited from here. Change it in Google Drive."
+            )
+        truth_before = await _read_text(file_id)
 
     try:
         if mime == DOC_MIME:
@@ -1154,6 +1446,11 @@ async def apply_edit(
     if meta.get("name"):
         row.file_name = meta["name"][:500]
     await db.flush()
+
+    if truth_before is not None:
+        return await _finish_truth_edit(
+            db, user_id, row, meta, mode, summary, truth_before, conversation_id
+        )
 
     check = ""
     if mime == DOC_MIME and mode == "replace" and replace:

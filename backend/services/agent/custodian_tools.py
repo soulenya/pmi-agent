@@ -816,6 +816,8 @@ async def execute_get_approvals(ctx: "ToolContext", args: dict[str, Any]) -> str
         f"- {i.created_at:%Y-%m-%d} | [{str(getattr(i.risk_level, 'value', i.risk_level)).upper()}] "
         f"{getattr(i.intent_type, 'value', i.intent_type)} | "
         f"{i.intent_title} | status={getattr(i.status, 'value', i.status)} | id={i.id}"
+        # Why the user turned it down is what the next attempt has to answer.
+        + (f" | reason given: {i.rejection_reason}" if i.rejection_reason else "")
         for i in intents
     ]
     return (

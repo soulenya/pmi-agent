@@ -62,6 +62,9 @@ class IntentType(str, enum.Enum):
     # A Knowledge Base document whose Drive source changed. Approve re-imports
     # the current file; reject keeps the stored copy and re-baselines.
     REFRESH_DOCUMENT = "refresh_document"
+    # An edit the assistant made to a company-truth file, for its owner to
+    # review. Approve keeps it; reject undoes it or writes the owner's version.
+    TRUTH_EDIT_REVIEW = "truth_edit_review"
 
 
 class DocumentSourceType(str, enum.Enum):

@@ -645,6 +645,11 @@ async def _execute_approved_action(
 
         from services import erp as _erp
 
+        if itype == "truth_edit_review":
+            from services import drive_edit
+
+            return await drive_edit.settle_truth_review(db, current_user, intent, keep=True)
+
         if itype == "refresh_document":
             from services.documents.sync import apply_document_update
             from services.embeddings.service import get_embedding_service_for_db
@@ -921,6 +926,30 @@ async def resolve_approval(
                 )
             except LookupError:
                 pass  # the document was deleted meanwhile; nothing to re-baseline
+    elif intent.intent_type == "truth_edit_review":
+        # Rejected company-truth edit: put the file back, or write the owner's
+        # own wording when they gave it.
+        from services import drive_edit
+
+        try:
+            execution_result = await drive_edit.settle_truth_review(
+                db,
+                current_user,
+                intent,
+                keep=False,
+                reason=body.rejection_reason or "",
+                corrected_text=body.corrected_text,
+            )
+        except Exception as exc:  # noqa: BLE001 — the decision stands; say what did not happen
+            import logging
+
+            logging.getLogger(__name__).exception(
+                "Company truth review %s could not be carried out", intent_id
+            )
+            execution_result = {
+                "status": "error",
+                "detail": f"The change could not be undone ({exc}). Check the file in Google Drive.",
+            }
     # Whatever surface resolved this (Approvals page, Email Drafts card, chat
     # card, or the bell itself), retire its notifications everywhere.
     await _sync_notifications_for_resolved_intents(db, current_user.id, [intent])

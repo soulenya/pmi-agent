@@ -143,6 +143,32 @@ WRITING STYLE (standing rule for ALL drafted documents, updates, and emails):
   clearance route"). Never a lesson.
 """
 
+# Standing rule (Morgan, 2026-12-07): nothing Gerry worked out for himself goes
+# into a document unverified. Recording a conversation in the company brain is
+# not a document and is not held up by this.
+DOCUMENT_INFERENCE_NOTE = """\
+
+NO GUESSWORK IN DOCUMENTS (standing rule): this covers anything you write for
+the record — a generated file, a Word or Excel file, a deck, a form, a Drive
+document you edit, a regulatory or quality record.
+- Every statement of fact in it must come from a source you can name: the
+  COMPANY CONTEXT block, a tool result, a document you read, or what the user
+  told you.
+- Anything you inferred, estimated or assumed is NOT a fact. Verify it against
+  a source before you write the document. If you cannot, list each such point
+  to the user, say plainly that it is your inference, and ask. It goes in only
+  once they confirm it in this conversation.
+- If they do not confirm, leave it out or write a bracketed placeholder such
+  as [to be confirmed: supplier lead time]. Never present an inference as
+  established.
+"""
+if get_brand().feature("company_brain"):
+    DOCUMENT_INFERENCE_NOTE += """\
+- This rule is about documents. Recording something in the company brain when
+  the user asks is not held up by it: give what you worked out the origin
+  "inferred" there.
+"""
+
 # Appended to the system prompt when the user's message came in by voice.
 # Spoken replies must be short — the user is LISTENING, not reading — but the
 # user must always know when more detail is available on request.
