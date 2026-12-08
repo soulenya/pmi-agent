@@ -664,12 +664,14 @@ async def _meeting_monitor_loop() -> None:
     await meeting_monitor.run(get_db)
 
 # ── Lifespan ──────────────────────────────────────────────────────────────────
-async def _company_context_sync_once() -> None:
-    """One-shot startup refresh of the company-context cache from Drive.
+async def _company_context_sync_once(startup: bool = True) -> None:
+    """One refresh of the company-context cache from Drive.
 
     Fire-and-continue: a failed or slow sync (Google disconnected, network
-    down, file missing) must never block or fail backend startup.
+    down, file missing) must never block or fail backend startup, or stop the
+    refreshes that follow it.
     """
+    when = "startup" if startup else "timed"
     try:
         from services.company_context import sync_company_context_from_drive
 
@@ -684,7 +686,8 @@ async def _company_context_sync_once() -> None:
                 users[0] if users else None
             )
             if reader is None:
-                logger.info("Company context startup sync: skipped (nobody connected)")
+                if startup:
+                    logger.info("Company context startup sync: skipped (nobody connected)")
                 return
 
             async def _sync() -> None:
@@ -694,17 +697,40 @@ async def _company_context_sync_once() -> None:
 
             await _as_google_user(reader.id, _sync())
         else:
-            # A brand with no Drive defaults learns its folders from the file
-            # the administrator published (no-op for a brand that has them).
-            from services import company_drive
+            if startup:
+                # A brand with no Drive defaults learns its folders from the file
+                # the administrator published (no-op for a brand that has them).
+                from services import company_drive
 
-            async for db in get_db():
-                await company_drive.import_once_at_startup(db)
+                async for db in get_db():
+                    await company_drive.import_once_at_startup(db)
+            else:
+                from services.google_service import get_credentials
+
+                # Not connected is the normal state of some installs: say so
+                # once at startup, not every round.
+                if not get_credentials():
+                    return
             async for db in get_db():
                 ok = await sync_company_context_from_drive(db)
-        logger.info("Company context startup sync: %s", "ok" if ok else "skipped/failed")
+        logger.info("Company context %s sync: %s", when, "ok" if ok else "skipped/failed")
     except Exception:
-        logger.exception("Company context startup sync error")
+        logger.exception("Company context %s sync error", when)
+
+
+async def _company_context_sync_loop() -> None:
+    """Keep the company-context cache current: at startup, then on a timer.
+
+    Drive is where company truth lives, and a change approved on the hub or
+    on someone else's computer is only in Drive. Without this an install
+    answers from the copy it read when it last started.
+    """
+    from services import company_context
+
+    await _company_context_sync_once()
+    while True:
+        await asyncio.sleep(company_context.REFRESH_EVERY_SECONDS)
+        await _company_context_sync_once(startup=False)
 
 
 async def _hub_client_fetch_once() -> None:
@@ -801,8 +827,8 @@ async def lifespan(app: FastAPI):
     from services import gmail_watch
 
     gmail_task = asyncio.create_task(gmail_watch.run(get_db, notification_manager.push))
-    # One-shot: refresh the company-context cache from Drive (never blocks boot).
-    company_ctx_task = asyncio.create_task(_company_context_sync_once())
+    # Refresh the company-context cache from Drive now and on a timer (never blocks boot).
+    company_ctx_task = asyncio.create_task(_company_context_sync_loop())
     hub_client_task = asyncio.create_task(_hub_client_fetch_once())
     chat_backfill_task = asyncio.create_task(_hub_chat_backfill_once())
     brain_conv_task = asyncio.create_task(_brain_conversations_loop())

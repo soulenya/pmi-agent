@@ -11,7 +11,9 @@ machines consistent). The configured Drive ID may be either:
     becomes one SECTION (ordered by filename; prefix names like 01-legal.md to
     control order), composed into the same single cached block.
 The local SystemSetting rows are a read-through cache, refreshed on backend
-startup and via manual refresh; they never diverge per install by design.
+startup, every ``REFRESH_EVERY_SECONDS`` while it runs, when a change to
+company truth is decided, and via manual refresh; they never diverge per
+install by design.
 
 Unlike the Knowledge Base (opt-in RAG via search_knowledge_base), this content
 is injected into every agent's system prompt on every turn, so it must stay
@@ -33,8 +35,12 @@ from models.db.settings import SystemSetting
 logger = logging.getLogger(__name__)
 
 # Every agent pays for this on every turn, so the ceiling is a real cost, not
-# a formality. Roughly 4k tokens.
-MAX_COMPANY_CONTEXT_CHARS = 16_000
+# a formality. Roughly 6k tokens.
+MAX_COMPANY_CONTEXT_CHARS = 24_000
+
+# How long an install can go without re-reading Drive. A change made on
+# another computer, or by hand in Drive, reaches this one within this long.
+REFRESH_EVERY_SECONDS = 15 * 60
 
 KEY_MD = "company.profile_md"
 KEY_SYNCED_AT = "company.profile_synced_at"
@@ -335,3 +341,24 @@ async def sync_company_context_from_drive(db: AsyncSession) -> bool:
         except Exception:
             pass
         return False
+
+
+_refreshing: set[asyncio.Task] = set()
+
+
+def refresh_soon() -> None:
+    """Re-read company truth from Drive without making the caller wait.
+
+    For a caller that has just learned the files changed somewhere else, such
+    as a desktop whose owner decided a change on the hub.
+    """
+
+    async def _run() -> None:
+        from database import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as db:
+            await sync_company_context_from_drive(db)
+
+    task = asyncio.create_task(_run())
+    _refreshing.add(task)
+    task.add_done_callback(_refreshing.discard)

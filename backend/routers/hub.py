@@ -340,11 +340,30 @@ async def hub_proxy(
         ) from exc
     await db.commit()
 
+    if request.method == "POST" and target.startswith("/approvals/") and resp.status_code == 200:
+        _refresh_truth_if_decided(resp)
+
     return Response(
         content=resp.content,
         status_code=resp.status_code,
         media_type=resp.headers.get("content-type"),
     )
+
+
+def _refresh_truth_if_decided(resp) -> None:
+    """A change to company truth decided on the hub is in Drive, not here: re-read it."""
+    from services import company_context, truth_proposals
+
+    try:
+        kind = resp.json().get("intent_type")
+    except (ValueError, AttributeError):
+        return
+    if kind in (
+        company_context.TRUTH_REVIEW_INTENT,
+        truth_proposals.PROPOSAL_INTENT,
+        truth_proposals.AUDIT_INTENT,
+    ):
+        company_context.refresh_soon()
 
 
 # ── Moving a person's own work to the hub ────────────────────────────────

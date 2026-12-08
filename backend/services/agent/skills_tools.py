@@ -56,7 +56,10 @@ async def execute_view_skill(ctx: Any, args: dict[str, Any]) -> str:
     if skill.get("scope") == "regulatory":
         lines.append(
             "This is regulatory work: suggest references or solutions only. Creating, editing "
-            "or changing a document is refused for the rest of this turn."
+            "or changing a document is refused for the rest of this turn. If the user wants a "
+            "document drafted or changed, give them what this skill found first; when they ask "
+            "for the document directly, do that in that later turn under your usual document "
+            "rules, without opening this skill again."
         )
     refs = skill.get("brain_refs") or []
     if refs:

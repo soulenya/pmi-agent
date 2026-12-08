@@ -335,6 +335,9 @@ async def decide(db: AsyncSession, intent, user: User, *, approved: bool, note: 
         },
     )
     await db.commit()
+    if outcome == "applied":
+        # The approved wording is in Drive: answer from it here from now on.
+        await company_context.sync_company_context_from_drive(db)
     return _result(status, detail)
 
 
@@ -647,6 +650,9 @@ async def decide_audit(
             },
         )
     await db.commit()
+    if made:
+        # The approved wording is in Drive: answer from it here from now on.
+        await company_context.sync_company_context_from_drive(db)
 
     parts: list[str] = []
     if made:

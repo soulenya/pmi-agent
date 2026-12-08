@@ -1037,6 +1037,7 @@ async def _company_context_out(db: AsyncSession) -> CompanyContextOut:
 async def _refresh_company_context(db: AsyncSession) -> CompanyContextRefreshOut:
     """Run a sync and translate the outcome into a clear, user-facing reason."""
     from services.company_context import (
+        MAX_COMPANY_CONTEXT_CHARS,
         get_drive_file_id,
         sync_company_context_from_drive,
     )
@@ -1055,7 +1056,7 @@ async def _refresh_company_context(db: AsyncSession) -> CompanyContextRefreshOut
             error = (
                 "Couldn't read the Drive file or folder — check the ID, that your Google "
                 "account has access to it, that it (or its section files) has readable "
-                "text, and that the total is under 12,000 characters."
+                f"text, and that the total is under {MAX_COMPANY_CONTEXT_CHARS:,} characters."
             )
     base = await _company_context_out(db)
     return CompanyContextRefreshOut(**base.model_dump(), ok=ok, error=error)

@@ -1090,7 +1090,7 @@ function CompanyProfileSection() {
                 OR a <span className="font-medium">truth folder</span> with one markdown per
                 section (<span className="font-mono text-xs">01-legal.md, 02-ip.md, …</span>) —
                 paste its ID or link below and Little Gerry loads it on every launch. Keep
-                the total under 12,000 characters — long documents belong in the Knowledge
+                the total under 24,000 characters — long documents belong in the Knowledge
                 Base.
               </p>
               <button
@@ -1143,7 +1143,7 @@ function CompanyProfileSection() {
           {/* One-time Drive file ID setup / change */}
           <Field
             label={ctx?.drive_file_id ? "Company Profile Drive file or folder" : "Company Profile Drive file or folder ID"}
-            hint="Paste a Drive file ID/link (single profile) OR a folder ID/link (a 'truth folder' — one markdown per section, ordered by filename, e.g. 01-legal.md, 02-ip.md). Total cap: 12,000 characters. Syncs on every launch and via Refresh now."
+            hint="Paste a Drive file ID/link (single profile) OR a folder ID/link (a 'truth folder' — one markdown per section, ordered by filename, e.g. 01-legal.md, 02-ip.md). Total cap: 24,000 characters. Syncs on every launch, every 15 minutes while running, and via Refresh now."
           >
             <div className="flex gap-2">
               <input

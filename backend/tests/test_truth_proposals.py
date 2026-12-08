@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import uuid
 
+import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
@@ -130,15 +131,24 @@ async def test_a_suggestion_needs_evidence_and_the_entry_as_it_reads(db_session,
 
 @pytest.mark.asyncio
 async def test_approving_writes_the_one_change_and_asks_for_the_result_to_be_reviewed(
-    client, auth_headers, db_session, truth, test_user
+    client, auth_headers, db_session, truth, test_user, monkeypatch
 ):
     await _suggest(db_session, await _colleague(db_session))
     (ask,) = await _asks(db_session, svc.PROPOSAL_INTENT)
+    reread: list[bool] = []
+
+    async def synced(db) -> bool:
+        reread.append(True)
+        return True
+
+    monkeypatch.setattr(cc, "sync_company_context_from_drive", synced)
 
     resp = await client.post(f"/approvals/{ask.id}/resolve", headers=auth_headers, json={"approved": True})
 
     assert resp.json()["execution_result"]["status"] == "executed"
     assert truth[SECTION] == "- CEO: Ada Example\n- CTO: Lin Example\n"
+    # The approved wording is answered from here at once, not at the next restart.
+    assert reread == [True]
     (proposal,) = (await db_session.execute(select(TruthProposal))).scalars().all()
     assert proposal.status == "applied" and proposal.resolved_by == test_user.id
     (review,) = await _asks(db_session, cc.TRUTH_REVIEW_INTENT)
@@ -177,6 +187,29 @@ async def test_approving_changes_nothing_when_the_file_has_moved_on(
     assert result["status"] == "error" and "no longer in" in result["detail"]
     assert truth[SECTION] == "- CEO: Ada Example\n- CTO: Someone Else\n"
     assert await _asks(db_session, cc.TRUTH_REVIEW_INTENT) == []
+
+
+@pytest.mark.asyncio
+async def test_a_desktop_rereads_truth_when_its_owner_decides_a_change_on_the_hub(client, auth_headers, monkeypatch):
+    from services.hub import client as hub
+
+    answers = iter([{"intent_type": svc.AUDIT_INTENT}, {"intent_type": "send_email"}])
+
+    async def request(*_args, **_kwargs):
+        return httpx.Response(200, json=next(answers))
+
+    reread: list[bool] = []
+    monkeypatch.setattr(settings, "hub_mode", False)
+    monkeypatch.setattr(hub, "request", request)
+    monkeypatch.setattr(cc, "refresh_soon", lambda: reread.append(True))
+
+    for _ in range(2):
+        resp = await client.post(
+            f"/hub/api/approvals/{uuid.uuid4()}/resolve", headers=auth_headers, json={"approved": True}
+        )
+        assert resp.status_code == 200
+
+    assert reread == [True]
 
 # ── Audit ────────────────────────────────────────────────────────────────────
 

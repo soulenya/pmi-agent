@@ -8860,7 +8860,9 @@ def _outside_loaded_skill(ctx: ToolContext, name: str) -> str | None:
             f'Refused: you are following the regulatory skill "{loaded.get("slug")}". On FDA, '
             "federal or ISO work a skill may suggest references or solutions, but may not "
             f"create, edit or change a document, so {name} was not run. Give the user your "
-            "suggestion in your answer and let them decide what to change."
+            "suggestion in your answer and let them decide what to change. If they then ask "
+            "you directly to draft or change a document, that is your ordinary document work: "
+            "do it in that later turn under your usual rules, without opening this skill again."
         )
     if name in (loaded.get("tools") or ()):
         return None

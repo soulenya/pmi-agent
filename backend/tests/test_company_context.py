@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 
 import pytest
@@ -176,3 +177,62 @@ async def test_startup_sync_never_raises_when_google_disconnected(db_session, mo
 
     monkeypatch.setattr(main_mod, "get_db", _fake_get_db)
     await main_mod._company_context_sync_once()  # must not raise
+
+
+@pytest.mark.asyncio
+async def test_the_copy_is_reread_on_a_timer_and_a_failed_round_does_not_stop_it(db_session, monkeypatch):
+    import main as main_mod
+    import services.google_service as gs
+    from config import settings
+    from services import company_drive
+
+    rounds = 0
+
+    async def _sync(db) -> bool:
+        nonlocal rounds
+        rounds += 1
+        if rounds == 2:
+            raise RuntimeError("Drive is down")
+        return True
+
+    async def _fake_get_db():
+        yield db_session
+
+    async def _nothing(db) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "hub_mode", False)
+    monkeypatch.setattr(gs, "get_credentials", lambda: object())
+    monkeypatch.setattr(company_drive, "import_once_at_startup", _nothing)
+    monkeypatch.setattr(main_mod, "get_db", _fake_get_db)
+    monkeypatch.setattr(cc, "sync_company_context_from_drive", _sync)
+    monkeypatch.setattr(cc, "REFRESH_EVERY_SECONDS", 0.01)
+
+    task = asyncio.create_task(main_mod._company_context_sync_loop())
+    for _ in range(300):
+        if rounds >= 4:
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert rounds >= 4
+
+
+@pytest.mark.asyncio
+async def test_refresh_soon_rereads_without_making_the_caller_wait(monkeypatch):
+    seen: list[object] = []
+
+    async def _sync(db) -> bool:
+        seen.append(db)
+        return True
+
+    monkeypatch.setattr(cc, "sync_company_context_from_drive", _sync)
+
+    cc.refresh_soon()
+    assert seen == []
+    await asyncio.gather(*cc._refreshing)
+    await asyncio.sleep(0)
+
+    assert len(seen) == 1 and not cc._refreshing

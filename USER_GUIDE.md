@@ -165,9 +165,9 @@ Anthropic does not provide an embedding service. Voyage AI is their official par
 
 Little Gerry can load a small **company profile** — key people, products, partners, and regulatory context — into every conversation automatically, so she always knows the basics without searching. Because every teammate runs their own copy of Little Gerry, the profile lives in a **shared Google Drive file** (the single source of truth), not on any one machine. **PMI installs come preconfigured with the shared company file — no setup needed.** To use a different file:
 
-1. Create a markdown file in a shared Drive location everyone can read (e.g. `Little Gerry/company-context.md`). Keep it under 6,000 characters — long documents belong in the Knowledge Base. The empty state in Settings shows a recommended structure.
+1. Create a markdown file in a shared Drive location everyone can read (e.g. `Little Gerry/company-context.md`). Keep it under 24,000 characters — long documents belong in the Knowledge Base. The empty state in Settings shows a recommended structure.
 2. In **Settings → Company Profile**, paste the file's Drive link or ID and click **Save & sync**.
-3. Little Gerry re-loads the file on every launch; use **Refresh now** after editing it in Drive. Editing happens **only in Drive** — the app view is read-only so all machines stay consistent.
+3. Little Gerry re-loads the file on every launch and every 15 minutes while it is running; use **Refresh now** to pick up an edit in Drive at once. Editing happens **only in Drive** — the app view is read-only so all machines stay consistent.
 
 ### Administrators — Company Drive (where the company's files live)
 
@@ -313,7 +313,7 @@ What a skill is allowed to do is worked out from the tools its steps use. Gerry 
 
 - **Routine** skills only read, search and draft. They are in use as soon as Gerry saves them, and every change is logged.
 - **Consequential** skills send, move, change or ingest something. They wait for the administrator's approval before first use and again after every change. The approved wording stays in use until a change is decided.
-- **Regulatory** skills are anything from the regulatory or quality agents, or naming the FDA, a federal rule (such as a CFR part), an ISO standard, EU MDR or IEC 60601. General words such as "compliance" or "SOP" do not make a skill regulatory. Gerry can only propose these. The administrator or a designated quality reviewer must confirm every item of a review checklist before one is used, and the signed checklist is kept with that version. A regulatory skill may look things up and suggest references or solutions, and that is all: one with any step that creates, edits or changes a document is refused when it is saved, and those steps are refused while one is being followed.
+- **Regulatory** skills are anything from the regulatory or quality agents, or naming the FDA, a federal rule (such as a CFR part), an ISO standard, EU MDR or IEC 60601. General words such as "compliance" or "SOP" do not make a skill regulatory. Gerry can only propose these. The administrator or a designated quality reviewer must confirm every item of a review checklist before one is used, and the signed checklist is kept with that version. A regulatory skill may look things up and suggest references or solutions, and that is all: one with any step that creates, edits or changes a document is refused when it is saved, and those steps are refused while one is being followed. This does not stop Gerry's regulatory and quality agents writing documents when you ask: the skill gives you its references and suggestions, you decide, and when you then ask for the document Gerry drafts it under the usual document rules.
 
 While Gerry is following a skill, any tool outside the ones it was approved with that would send, move, change or ingest something is refused for the rest of that turn. Ask for that step on its own.
 
@@ -338,6 +338,12 @@ The administrator can ask Gerry to check all of it: **"audit the company truth"*
 - Changes you leave unticked are turned down and are not suggested again. **Make no changes** turns the whole list down.
 
 Gerry has a limited number of steps in one answer and does not carry what she read into the next one. On a large truth folder she sends the list for the sections she got through and names the ones she did not reach; ask for those next ("audit the Suppliers section of company truth"). Auditing a section or two at a time gives the most thorough check.
+
+#### When a change reaches everyone
+
+Company truth lives in Drive, and each computer keeps a copy. The copy is refreshed when Little Gerry starts, every 15 minutes while she is running, and straight away on the hub and on your own computer when you approve a suggestion or an audit list, or keep or undo an edit. Everyone else's Gerry has the change within 15 minutes. A change you have approved but not yet kept is already in Drive, so it is carried the same way, and so is the undo if you undo it.
+
+The whole truth folder can hold up to 24,000 characters. A change that would take it past that is refused, with nothing written.
 
 ### What Little Gerry can do automatically
 

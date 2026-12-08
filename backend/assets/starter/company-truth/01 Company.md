@@ -1,6 +1,6 @@
 # Company
 
-<!-- This folder is Little Gerry's ground truth. Everything written here is loaded into every conversation, so keep it factual, current and short (the whole folder must stay under 16,000 characters). Replace the prompts below with facts; delete anything that does not apply. -->
+<!-- This folder is Little Gerry's ground truth. Everything written here is loaded into every conversation, so keep it factual, current and short (the whole folder must stay under 24,000 characters). Replace the prompts below with facts; delete anything that does not apply. -->
 
 ## Who we are
 - Legal name, trading name, short name:

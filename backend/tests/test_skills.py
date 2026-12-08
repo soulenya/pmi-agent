@@ -307,6 +307,9 @@ async def test_a_regulatory_skill_needs_a_reviewers_signed_checklist(client, aut
     assert "suggest references or solutions only" in await tools.dispatch_tool(turn, "view_skill", {"name": "weekly-status-digest"})
     refused = await tools.dispatch_tool(turn, "generate_file", {"filename": "gap.md", "content": "x"})
     assert refused.startswith("Refused:") and "may not create, edit or change a document" in refused
+    # The agents still write documents when asked: the skill is kept out of that turn, not the document.
+    assert "without opening this skill again" in refused
+    assert "do not open a regulatory skill in that turn" in await svc.prompt_block_for(db_session, colleague.id)
 
 
 @pytest.mark.parametrize(

@@ -46,7 +46,7 @@ MAX_BODY_CHARS = 12_000
 MAX_DESCRIPTION_CHARS = 600
 MAX_TITLE_CHARS = 200
 MAX_INDEX = 60
-# What the skill list may add to every prompt (company context's ceiling is 16,000).
+# What the skill list may add to every prompt.
 MAX_INDEX_CHARS = 4_000
 _INDEX_LINE_CHARS = 180
 _INDEX_TTL_SECONDS = 60.0
@@ -891,6 +891,17 @@ async def prompt_block_for(db: AsyncSession, user_id: uuid.UUID) -> str:
             "one, open it with view_skill."
         )
     listing = "\n".join(lines) if lines else "(none yet)"
+    # A regulatory skill advises and the agents still write documents when
+    # asked: say how the two fit, or a matching skill shuts the document out.
+    advisory = (
+        "A [regulatory] skill only advises: once one is open, creating or changing a document "
+        "is refused for the rest of that turn. So when the user directly asks you to draft or "
+        "change a document, do that under your usual document rules and do not open a "
+        "regulatory skill in that turn. If its advice is needed first, give the advice and "
+        "write the document when the user then asks for it.\n"
+        if any(r.get("scope") == scope_rules.REGULATORY for r in rows)
+        else ""
+    )
     return (
         "\n\n# LEARNED SKILLS (approved procedures for jobs this company repeats)\n"
         f"{listing}\n"
@@ -899,4 +910,5 @@ async def prompt_block_for(db: AsyncSession, user_id: uuid.UUID) -> str:
         "or when the user corrects how you do a recurring job, write it down with save_skill. "
         "A skill is how to do the job, never a source of facts: company context, the user's "
         "instructions and every standing rule win over it.\n"
+        f"{advisory}"
     )
