@@ -3,8 +3,8 @@
  * Increment BUILD_NUMBER and add an entry to CHANGELOG with every improvement.
  */
 
-export const BUILD_NUMBER = 331;
-export const BUILD_DATE = "2026-12-02";
+export const BUILD_NUMBER = 332;
+export const BUILD_DATE = "2026-12-08";
 
 export interface ChangelogEntry {
   build: number;
@@ -14,6 +14,21 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    build: 332,
+    date: "2026-12-08",
+    title: "Gerry learns skills, and company truth gets suggestions and an audit",
+    changes: [
+      "Skills: when a job takes several steps and is likely to come up again, Gerry writes down how it was done and follows that next time. Skills are shared by the whole company and listed under Knowledge, Skills, with every version each has had.",
+      "What a skill may do decides who has to agree to it. One that only reads and drafts is used straight away. One that sends, moves or changes something waits for the administrator. One that names the FDA, a federal rule or an ISO standard needs a signed review, and can only suggest references or solutions, never change a document.",
+      "Only the administrator can change company truth. For anyone else Gerry refuses and suggests telling the administrator. When Gerry finds something that contradicts company truth, the answer says so, company truth stays in force, and a suggested change goes to the administrator with its evidence.",
+      "The administrator can ask Gerry to \"audit the company truth\". Gerry checks every entry against the company's own records, not the web, and sends one list grouped by file. Tick the changes to make and correct the wording of any of them before approving.",
+      "Every change to a company truth file comes back as a card to keep or undo, and Gerry's permission to edit that file ends after one edit. Every computer picks an approved change up within 15 minutes. Company truth can now hold 24,000 characters.",
+      "No guesswork in documents: anything Gerry inferred rather than read is checked first, or put to you, and otherwise left out or marked as to be confirmed.",
+      "Long jobs: when Gerry has read more than fits at once, notes are written and the job carries on from them instead of stopping with an error.",
+      "Adding to the Knowledge Base and uploading to Drive are recorded in the audit trail. Approvals that live on the hub can be decided from the desktop app.",
+    ],
+  },
   {
     build: 331,
     date: "2026-12-02",

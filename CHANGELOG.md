@@ -4,6 +4,112 @@
 
 ## Changelog
 
+### v5.44.0 · build 332 — 2026-12-08
+**Learned skills, company-truth suggestions and audit, and who may change company truth**
+
+Patterns from Hermes Agent (Nous Research, MIT) ported into Gerry's own
+agent loop: a learning loop, proposals instead of writes, and working
+memory for long turns. Nothing of Hermes is installed and there is no
+sidecar. Every existing approval stays where it was; both engines still
+run every tool through `dispatch_tool`, which is where the new gates sit.
+
+**Company truth**
+
+- **Only the brand administrator changes it** (`settings.admin_email`;
+  `company_context.may_change_company_truth`, not the local `admin` role).
+  For anyone else `drive_edit.grant` and `apply_edit` refuse a truth file,
+  including a file whose Drive parent is the truth folder, and Gerry
+  suggests telling the administrator. Copies and conversions of a truth
+  file, and uploads into the truth folder, are refused for everyone.
+- **One reviewed edit.** The administrator's permission covers one
+  `edit_drive_file` call and is revoked by it. The edit is raised as a
+  `truth_edit_review` approval: keep, undo, or the administrator's own
+  wording. An edit that cannot be put up for review is undone.
+- **Suggestions.** `propose_truth_change` (anyone; evidence required)
+  raises a `truth_proposal` approval for the administrator with the entry,
+  the suggested wording, the reason and the evidence. Approving writes
+  that one change and raises its review. A suggestion turned down is
+  found again by its fingerprint and not raised twice. Standing rule
+  `TRUTH_CONFLICT_NOTE`: company truth stays in force and the answer says
+  what disagrees.
+- **Audit.** `audit_company_truth` (administrator only) re-reads the
+  folder from Drive and returns it with a protocol; `search_web` and
+  `fetch_page` are refused for the rest of the turn and web evidence is
+  dropped. `submit_truth_audit` raises one `truth_audit` approval grouped
+  by file. The card (`TruthAuditList.tsx`) has a box and an editable
+  wording per change; unticked changes are turned down and not raised
+  again; each file is written once and raised for review.
+- **Each install's copy** is re-read from Drive every 15 minutes
+  (`main._company_context_sync_loop`), where a change is decided, and on
+  a desktop whose owner decides one on the hub. It was startup and manual
+  only. The ceiling is 24,000 characters (was 16,000); the Settings copy
+  that still said 12,000 is corrected.
+
+**Learned skills** (brand feature `skills`, on for PMI)
+
+- One store, company-wide, on the hub: `skills`, `skill_versions`
+  (immutable text), `skill_reviews`. `view_skill` and `save_skill`
+  (`services/agent/skills_tools.py`); a desktop reaches the store through
+  the hub's `/skills/index`, `/use` and `/save` and keeps no copy. The
+  Skills page is under Knowledge.
+- **Scope is computed, never chosen** (`services/skill_scope.py`), from
+  the tools a skill lists or names. Routine (reads, notes, drafts) is in
+  use at once. Consequential waits for the administrator, on first use and
+  after every change, judged at the wider of the old and new scope.
+  Regulatory is a skill from the regulatory or quality agent, or naming
+  the FDA, a federal rule, an ISO standard, EU MDR or IEC 60601
+  ("compliance" and "SOP" do not count): it needs every item of a review
+  checklist confirmed by the administrator or a designated quality
+  reviewer (`quality_reviewers`, set on the hub's Users page), and may
+  suggest but not create or change a document, at save and while loaded.
+- While a skill is loaded, any consequential tool outside the tools it
+  was approved with is refused for the turn.
+- Scheduled runs follow skills but cannot write one. A wording a reviewer
+  turned down is not raised again and the reason goes back to Gerry. The
+  skill list in every prompt is capped at 4,000 characters. An approved
+  skill nobody has followed for 90 days is retired, logged as automatic,
+  with a notification to the administrator; the page can bring it back.
+
+**Also**
+
+- **No guesswork in documents** (`DOCUMENT_INFERENCE_NOTE`, both engines):
+  an inference is verified, confirmed by the user, or left out or marked.
+  Conversations stored in the company brain are not affected.
+- **Audit trail:** `add_to_knowledge_base` and Drive uploads by the
+  assistant are logged (`_audit_agent_action`).
+- **Long turns** (`services/agent/working_memory.py`, both engines): past
+  `agent_context_budget_chars` (240,000) of tool output, the oldest
+  results are replaced by notes the model writes from them. A skill being
+  followed and the audit protocol are never cleared. A turn that runs out
+  of rounds ends by saying what is done and what remains.
+- **Hub approvals on the desktop:** the hub proxy passes `/approvals` and
+  `/skills`, so approvals that live on the hub, including emails drafted
+  there, can be decided from the desktop app.
+
+**Deploying**
+
+- **Migration 058** creates five tables and alters none. The hub must be
+  deployed with `-Migrate`, before desktops update: without it skills,
+  suggestions and audits fail on the hub (sign-in does not).
+- Quality reviewers are designated on the hub's Users page after the
+  deploy. Nobody is designated by the migration.
+- A desktop still on 5.43 refuses a truth folder over 16,000 characters
+  and keeps its old copy: let it grow only once every desktop is updated.
+
+**Not changed, and limits**
+
+- The 30-round limit per answer; tool results are not kept between
+  messages; conversation history beyond the last 40 messages is not sent.
+- The timer follows Drive, so a change waiting on keep or undo reaches
+  every computer within 15 minutes, as does the undo.
+- Company-brain writes need no approval, as before.
+
+Backend suite 426 passed, 2 skipped; `tsc` and the production build pass.
+Migration 058 was applied up, down and up again on an empty copy of the
+desktop schema. None of this has been run in the installed app, against
+the hub, or with a real model: the first audit and the first approved
+skill are the first live runs.
+
 ### v5.43.1 · build 331 — 2026-12-02
 **Budgets: the inbox check finds the invoices it was missing, and invoices can be dropped onto the ledger**
 
