@@ -19,6 +19,7 @@ The gate, in one place:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -34,7 +35,7 @@ from brand import get_brand
 from config import settings
 from models.db.approval import ApprovalIntent
 from models.db.enums import ApprovalStatus
-from models.db.skill import Skill, SkillReview, SkillVersion
+from models.db.skill import QualityReviewer, Skill, SkillReview, SkillVersion
 from models.db.user import User
 from services import skill_scope as scope_rules
 
@@ -45,7 +46,14 @@ MAX_BODY_CHARS = 12_000
 MAX_DESCRIPTION_CHARS = 600
 MAX_TITLE_CHARS = 200
 MAX_INDEX = 60
+# What the skill list may add to every prompt (company context's ceiling is 16,000).
+MAX_INDEX_CHARS = 4_000
+_INDEX_LINE_CHARS = 180
 _INDEX_TTL_SECONDS = 60.0
+# A desktop asking its hub for the list: how long to wait, and how long to
+# leave a hub alone that did not answer.
+_INDEX_HUB_WAIT_SECONDS = 5.0
+_INDEX_RETRY_SECONDS = 300.0
 
 
 class SkillError(Exception):
@@ -71,11 +79,36 @@ def is_owner(user: Any) -> bool:
     return company_context.may_change_company_truth(user)
 
 
-def can_decide(user: Any, scope: str) -> bool:
+async def reviewer_ids(db: AsyncSession) -> set[uuid.UUID]:
+    """The designated quality reviewers. Empty when the table is not there yet."""
+    try:
+        async with db.begin_nested():
+            return set((await db.execute(select(QualityReviewer.user_id))).scalars())
+    except Exception:  # noqa: BLE001 — a database not migrated yet has no reviewers
+        logger.warning("Quality reviewers could not be read; treating as none designated.")
+        return set()
+
+
+async def set_reviewer(db: AsyncSession, actor: User, user: User, designated: bool) -> bool:
+    """Designate a quality reviewer, or stop. Returns whether anything changed. Does not commit."""
+    if not is_owner(actor):
+        raise SkillError("Only the company's administrator designates quality reviewers.")
+    row = await db.get(QualityReviewer, user.id)
+    if designated == (row is not None):
+        return False
+    if designated:
+        db.add(QualityReviewer(user_id=user.id, designated_by=actor.id))
+    else:
+        await db.delete(row)
+    await db.flush()
+    return True
+
+
+async def can_decide(db: AsyncSession, user: Any, scope: str) -> bool:
     """Who may approve a version judged at this scope."""
     if is_owner(user):
         return True
-    return scope == scope_rules.REGULATORY and bool(getattr(user, "quality_reviewer", False))
+    return scope == scope_rules.REGULATORY and user.id in await reviewer_ids(db)
 
 
 # ── Shapes ───────────────────────────────────────────────────────────────────
@@ -187,7 +220,9 @@ async def _approvers(db: AsyncSession, scope: str) -> list[User]:
     if scope == scope_rules.REGULATORY:
         for user in (
             await db.execute(
-                select(User).where(User.quality_reviewer.is_(True), User.is_active.is_(True))
+                select(User)
+                .join(QualityReviewer, QualityReviewer.user_id == User.id)
+                .where(User.is_active.is_(True))
             )
         ).scalars():
             people[user.id] = user
@@ -340,6 +375,22 @@ async def save(
                 "unchanged": True,
                 "approvers": 0,
             }
+        # A wording a person turned down is not put in front of them again.
+        if v.content_hash == digest and v.state == "rejected" and v.decided_by is not None and not by_hand:
+            return {
+                **_skill_row(skill),
+                "version_no": v.version_no,
+                "version_state": "rejected",
+                "decision_note": v.decision_note,
+                "unchanged": True,
+                "approvers": 0,
+            }
+    # What the reviewer said last time, for the assistant to take into account.
+    turned_down = (
+        {"version_no": existing[0].version_no, "note": existing[0].decision_note}
+        if existing and existing[0].state == "rejected" and existing[0].decided_by is not None
+        else None
+    )
 
     if skill is None:
         skill = Skill(
@@ -429,6 +480,7 @@ async def save(
         **_skill_row(skill),
         "version_no": version.version_no,
         "version_state": version.state,
+        "last_rejection": turned_down,
         "version_scope": new_scope,
         "review_scope": review_scope,
         "unchanged": False,
@@ -494,7 +546,7 @@ async def check_decision(
     """Raise SkillError unless this person may make this decision, as given."""
     payload = intent.intent_payload or {}
     review_scope = str(payload.get("review_scope") or scope_rules.REGULATORY)
-    if not can_decide(user, review_scope):
+    if not await can_decide(db, user, review_scope):
         raise SkillError("This skill is decided by the administrator or a designated quality reviewer.")
     if approved and review_scope == scope_rules.REGULATORY:
         ticked = checklist or {}
@@ -765,23 +817,36 @@ async def _ask_hub(
 
 
 async def index_for(db: AsyncSession, user_id: uuid.UUID) -> list[dict[str, Any]] | None:
-    """The approved skills, for a prompt; None when there is no store to ask. Never raises."""
+    """The approved skills, for a prompt; None when there is no store to ask. Never raises.
+
+    This runs before every answer, so a desktop does not wait long on its hub:
+    a hub that is slow or down costs a few seconds once, then is left alone
+    for a few minutes while chat carries on without skills.
+    """
     if not enabled():
         return None
     key = "here" if stored_here() else str(user_id)
     hit = _index_cache.get(key)
-    if hit is not None and time.monotonic() - hit[0] < _INDEX_TTL_SECONDS:
+    if hit is not None and time.monotonic() < hit[0]:
         return hit[1]
     rows: list[dict[str, Any]] | None
     try:
-        rows = await index(db) if stored_here() else await _ask_hub(db, user_id, "GET", "/index")
+        if stored_here():
+            # In a savepoint: a database not migrated yet must not take the
+            # turn's transaction down with it.
+            async with db.begin_nested():
+                rows = await index(db)
+        else:
+            async with asyncio.timeout(_INDEX_HUB_WAIT_SECONDS):
+                rows = await _ask_hub(db, user_id, "GET", "/index")
         rows = rows if isinstance(rows, list) else []
-    except SkillError:
+    except (SkillError, TimeoutError):
         rows = None
     except Exception:  # noqa: BLE001 — a prompt must not fail over its skill list
         logger.exception("Skill index could not be read")
         rows = None
-    _index_cache[key] = (time.monotonic(), rows)
+    keep = _INDEX_TTL_SECONDS if rows is not None else _INDEX_RETRY_SECONDS
+    _index_cache[key] = (time.monotonic() + keep, rows)
     return rows
 
 
@@ -807,11 +872,25 @@ async def prompt_block_for(db: AsyncSession, user_id: uuid.UUID) -> str:
     rows = await index_for(db, user_id)
     if rows is None:
         return ""
-    listing = (
-        "\n".join(f"- {r.get('slug')}: {r.get('description')} [{r.get('scope')}]" for r in rows)
-        if rows
-        else "(none yet)"
-    )
+    # Paid for on every turn, like company context, so it has a ceiling: one
+    # short line per skill, most used first, and the rest by count.
+    lines: list[str] = []
+    used = 0
+    for r in rows:
+        when = str(r.get("description") or "")
+        if len(when) > _INDEX_LINE_CHARS:
+            when = when[: _INDEX_LINE_CHARS - 1].rstrip() + "…"
+        line = f"- {r.get('slug')}: {when} [{r.get('scope')}]"
+        if used + len(line) > MAX_INDEX_CHARS:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    if len(lines) < len(rows):
+        lines.append(
+            f"- … and {len(rows) - len(lines)} less-used skill(s) not listed. If the user names "
+            "one, open it with view_skill."
+        )
+    listing = "\n".join(lines) if lines else "(none yet)"
     return (
         "\n\n# LEARNED SKILLS (approved procedures for jobs this company repeats)\n"
         f"{listing}\n"

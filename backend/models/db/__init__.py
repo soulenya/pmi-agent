@@ -32,7 +32,7 @@ from models.db.project_member import ProjectMember
 from models.db.push_subscription import PushSubscription
 from models.db.regulatory import CAPA, RegulatoryDocument, RegulatoryNode, RiskItem
 from models.db.research import ResearchReport, ResearchSource
-from models.db.skill import Skill, SkillReview, SkillVersion
+from models.db.skill import QualityReviewer, Skill, SkillReview, SkillVersion
 from models.db.truth_proposal import TruthProposal
 from models.db.scheduled_task import ScheduledTask
 from models.db.settings import ModelRoutingRule, SystemSetting, UserSetting
@@ -87,6 +87,7 @@ __all__ = [
     "Skill",
     "SkillVersion",
     "SkillReview",
+    "QualityReviewer",
     "TruthProposal",
     "PipelineLead",
     "PipelineNote",

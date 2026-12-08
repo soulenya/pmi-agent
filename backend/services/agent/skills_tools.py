@@ -77,6 +77,12 @@ async def execute_view_skill(ctx: Any, args: dict[str, Any]) -> str:
 
 
 async def execute_save_skill(ctx: Any, args: dict[str, Any]) -> str:
+    if getattr(ctx, "unattended", False):
+        # A skill is company-wide: it is written down with a person in the conversation.
+        return (
+            "Not saved: this is a scheduled run with nobody in the conversation, and a skill is "
+            "only written down or changed in a chat with a person. Carry on with the task."
+        )
     try:
         saved = await svc.save_for(
             ctx.db,
@@ -98,15 +104,30 @@ async def execute_save_skill(ctx: Any, args: dict[str, Any]) -> str:
 
     title = saved.get("title")
     number = saved.get("version_no")
+    if saved.get("unchanged") and saved.get("version_state") == "rejected":
+        why = f" Their reason: {saved.get('decision_note')}" if saved.get("decision_note") else ""
+        return (
+            f'Not proposed: this exact wording of "{title}" (version {number}) was turned down by '
+            f"a reviewer.{why} Do not send it again. Change the procedure to answer that, or "
+            "leave the skill as it is."
+        )
     if saved.get("unchanged"):
         return (
             f'Nothing saved: "{title}" already reads this way '
             f"(version {number}, {saved.get('version_state')})."
         )
+    last = saved.get("last_rejection") or {}
+    before = (
+        f" Note: version {last.get('version_no')} was turned down"
+        + (f" with this reason: {last.get('note')}" if last.get("note") else "")
+        + ". Make sure this version answers it."
+        if last
+        else ""
+    )
     if saved.get("version_state") == "active":
         return (
             f'Skill saved: "{title}" (version {number}, routine) as "{saved.get("slug")}". It is '
-            "in use from now and the change is logged."
+            f"in use from now and the change is logged.{before}"
         )
     asked = int(saved.get("approvers") or 0)
     who = (
@@ -122,7 +143,7 @@ async def execute_save_skill(ctx: Any, args: dict[str, Any]) -> str:
     return (
         f'Skill proposed, NOT in use: "{title}" (version {number}). Its scope works out as '
         f"{saved.get('review_scope')}, which needs a person's approval; {who}.{still} Tell the "
-        "user it is waiting for approval."
+        f"user it is waiting for approval.{before}"
     )
 
 

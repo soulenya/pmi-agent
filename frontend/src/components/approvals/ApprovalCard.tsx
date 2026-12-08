@@ -28,6 +28,9 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { HubBadge } from "@/components/HubBadge";
 import { ScopeBadge } from "@/components/skills/ScopeBadge";
+import { BRAND } from "@/lib/brand";
+
+const G = BRAND.assistantName;
 import { TruthAuditList, auditFiles, auditSelections, initialChoices } from "@/components/approvals/TruthAuditList";
 import { useHubRemote } from "@/hooks/useAllWork";
 import { pushApprovalOutcomeToast } from "@/stores/toastStore";
@@ -234,10 +237,10 @@ export function approvalActionLabels(intentType: string): { approve: string; app
 
 function rejectPlaceholder(intentType: string): string {
   if (intentType === TRUTH_REVIEW) {
-    return "What is wrong with this change? Gerry reads your reason before he tries again.";
+    return "What is wrong with this change? Your reason is kept with the decision.";
   }
   if (intentType === SKILL_CHANGE) {
-    return "Why should Gerry not use this? He reads your reason before he tries again.";
+    return `Why should ${G} not use this? Your reason is shown if this skill is proposed again.`;
   }
   if (intentType === TRUTH_PROPOSAL) return "Why is company truth right as it is?";
   if (intentType === TRUTH_AUDIT) return "Why none of these? (optional) None of them will be suggested again.";
@@ -373,7 +376,7 @@ export function PayloadPreview({ intentType, payload }: {
           <div className="mt-1.5 max-h-64 overflow-y-auto whitespace-pre-wrap leading-relaxed">{after}</div>
         </details>
         <div className="px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
-          The change is already in Google Drive, and Gerry&rsquo;s permission for this file has
+          The change is already in Google Drive, and {G}&rsquo;s permission for this file has
           ended. Keep the change accepts it. Undo the change puts the file back, or takes your
           own wording, and asks you why.
         </div>
@@ -586,7 +589,7 @@ export function PayloadPreview({ intentType, payload }: {
           </div>
         )}
         <div className="px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
-          {raisedFor && <>Gerry noticed this while helping {raisedFor}. </>}
+          {raisedFor && <>{G} noticed this while helping {raisedFor}. </>}
           Approving writes this change to the file in Google Drive and then asks you to keep or undo
           the result. A suggestion you turn down is remembered and not raised again.
         </div>

@@ -336,15 +336,18 @@ async def request(
     json_body: object | None = None,
     raw_body: bytes | None = None,
     content_type: str | None = None,
+    timeout: float | None = None,
 ) -> httpx.Response:
     """Make one call to the hub as this user.
 
     ``raw_body`` + ``content_type`` carry a body that is not JSON — a
-    multipart upload, say — through unchanged.
+    multipart upload, say — through unchanged. ``timeout`` (seconds) is for a
+    call the hub is known to take its time over.
     """
     link = await get_link(db, user_id)
     if link is None:
         raise HubNotConnected("This machine is not connected to the hub.")
+    wait = timeout or (120.0 if raw_body is not None else 30.0)
 
     async def _send(session_token: str) -> httpx.Response:
         headers = {
@@ -354,8 +357,7 @@ async def request(
         if raw_body is not None and content_type:
             headers["Content-Type"] = content_type
         # Uploads can be large; the default 30 s is for JSON.
-        timeout = httpx.Timeout(120.0 if raw_body is not None else 30.0)
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(wait)) as client:
             return await client.request(
                 method.upper(),
                 f"{link.hub_url}{path}",

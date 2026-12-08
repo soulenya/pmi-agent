@@ -65,6 +65,9 @@ class ToolContext:
     skill_touched: bool = False
     # Set by audit_company_truth: for the rest of the turn the web is not consulted.
     truth_audit: bool = False
+    # A scheduled run, with nobody in the conversation: skills are followed
+    # but not written, and nothing prompts for one.
+    unattended: bool = False
 
 
 # ── Tool schema definitions (sent to Ollama) ──────────────────────────────────
@@ -8880,6 +8883,7 @@ def _learning_nudge(ctx: ToolContext, name: str) -> str:
     if (
         ctx.tool_calls != _skills_tools.NUDGE_AFTER_TOOL_CALLS
         or getattr(ctx, "skill_touched", False)
+        or getattr(ctx, "unattended", False)
         or "save_skill" not in TOOL_EXECUTORS
     ):
         return ""

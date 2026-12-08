@@ -96,6 +96,26 @@ class SkillVersion(Base):
     )
 
 
+class QualityReviewer(Base):
+    """A person, besides the administrator, who may sign a regulatory skill into use.
+
+    Its own table, not a column on ``users``: signing in must not depend on
+    this migration having run, and who designated whom, and when, is kept.
+    """
+
+    __tablename__ = "quality_reviewers"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    designated_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    designated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class SkillReview(Base):
     """A reviewer's signed checklist for one version of a regulatory skill."""
 

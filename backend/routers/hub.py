@@ -328,6 +328,9 @@ async def hub_proxy(
             json_body=body,
             raw_body=raw_body,
             content_type=content_type if raw_body is not None else None,
+            # Approving can send an email or write several Drive files on the
+            # hub before it answers. The page itself waits 120 s.
+            timeout=110.0 if target.startswith("/approvals/") and request.method == "POST" else None,
         )
     except hub.HubNotConnected as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

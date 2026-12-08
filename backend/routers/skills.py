@@ -110,12 +110,12 @@ async def save_skill(
 
 
 @router.get("/meta")
-async def skill_meta(user: User = Depends(get_current_user)) -> dict:
+async def skill_meta(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
     """What the Skills page needs to know about this person and the rules."""
     _here()
     return {
         "can_manage": svc.is_owner(user),
-        "quality_reviewer": bool(user.quality_reviewer) or svc.is_owner(user),
+        "quality_reviewer": svc.is_owner(user) or user.id in await svc.reviewer_ids(db),
         "scopes": list(skill_scope._RANK),
         "checklist": [{"key": k, "label": label} for k, label in skill_scope.REVIEW_CHECKLIST],
     }

@@ -173,11 +173,16 @@ def _protocol(sections: int) -> str:
             "pick one: list it as a question in your answer. An entry you could not check is "
             "not a change: list it as not checked.",
             "4. Company truth stays in force throughout. Do not edit any file.",
-            "5. When you have been through everything, call submit_truth_audit ONCE with every "
+            "5. You have a limited number of steps in one answer, and what you read is not "
+            "kept for your next answer. So spend a few well-aimed searches on each section "
+            "rather than many on one, and do not plan to finish in a later message. If you are "
+            "running long, stop checking, submit what you have found so far, and tell the "
+            "user exactly which sections you did not get to so they can ask for those next.",
+            "6. When you have been through everything, call submit_truth_audit ONCE with every "
             "recommended change: the section, current_text copied exactly from above (the one "
             "entry or line, not the whole section; empty to add a line), proposed_text, a "
             "one-sentence reason, and the evidence. Also pass what you checked.",
-            "6. Then tell the user, section by section: what you recommend, what agreed with "
+            "7. Then tell the user, section by section: what you recommend, what agreed with "
             "the records, what you could not check, and any questions. Say the list is waiting "
             "under Approvals, where they tick the changes to make and can correct the wording "
             "of each before approving. If nothing needs changing, do not call "

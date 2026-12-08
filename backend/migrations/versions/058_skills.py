@@ -13,8 +13,10 @@ assistant has suggested, with its evidence and what the administrator decided;
 a rejected one is kept so it is not raised again. All four are used on the hub
 (brand feature ``skills``) and stay empty on a desktop connected to one.
 
-``users.quality_reviewer`` marks the people, besides the brand's
-administrator, who may sign a regulatory skill into use.
+``quality_reviewers`` lists the people, besides the brand's administrator, who
+may sign a regulatory skill into use, with who designated each and when. It is
+a table of its own so that nothing here alters ``users``: a hub that is
+deployed before this migration runs still signs people in.
 """
 from __future__ import annotations
 
@@ -27,12 +29,18 @@ down_revision = "057"
 branch_labels = None
 depends_on = None
 
-_TABLES = ("skills", "skill_versions", "skill_reviews", "truth_proposals")
+_TABLES = ("skills", "skill_versions", "skill_reviews", "truth_proposals", "quality_reviewers")
 
 
 def upgrade() -> None:
     op.execute(
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS quality_reviewer boolean NOT NULL DEFAULT false"
+        """
+        CREATE TABLE IF NOT EXISTS quality_reviewers (
+            user_id        uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            designated_by  uuid REFERENCES users(id) ON DELETE SET NULL,
+            designated_at  timestamptz NOT NULL DEFAULT now()
+        )
+        """
     )
     op.execute(
         """
@@ -144,4 +152,3 @@ def upgrade() -> None:
 def downgrade() -> None:
     for table in reversed(_TABLES):
         op.execute(f"DROP TABLE IF EXISTS {table}")
-    op.execute("ALTER TABLE users DROP COLUMN IF EXISTS quality_reviewer")

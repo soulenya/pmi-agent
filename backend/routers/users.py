@@ -56,7 +56,15 @@ async def list_users(
 ) -> ApiResponse[list[UserOut]]:
     result = await db.execute(select(User).order_by(User.created_at))
     users = result.scalars().all()
-    return ApiResponse.ok([UserOut.model_validate(u) for u in users])
+    from services import skills as skill_store
+
+    reviewers = await skill_store.reviewer_ids(db)
+    return ApiResponse.ok(
+        [
+            UserOut.model_validate(u).model_copy(update={"quality_reviewer": u.id in reviewers})
+            for u in users
+        ]
+    )
 
 
 @router.post("", response_model=ApiResponse[UserOut], status_code=status.HTTP_201_CREATED)
@@ -198,17 +206,15 @@ async def update_user(
     if body.can_write_regulatory is not None:
         changes["can_write_regulatory"] = body.can_write_regulatory
         user.can_write_regulatory = body.can_write_regulatory
-    if body.quality_reviewer is not None and body.quality_reviewer != user.quality_reviewer:
-        # Who may sign a regulatory skill into use is the brand administrator's call.
-        from services import skills as skill_store
+    from services import skills as skill_store
 
-        if not skill_store.is_owner(admin):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only the company's administrator designates quality reviewers.",
-            )
-        changes["quality_reviewer"] = body.quality_reviewer
-        user.quality_reviewer = body.quality_reviewer
+    if body.quality_reviewer is not None:
+        # Who may sign a regulatory skill into use is the brand administrator's call.
+        try:
+            if await skill_store.set_reviewer(db, admin, user, body.quality_reviewer):
+                changes["quality_reviewer"] = body.quality_reviewer
+        except skill_store.SkillError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
     if changes:
         await db.flush()
@@ -222,4 +228,5 @@ async def update_user(
         )
         await db.commit()
 
-    return ApiResponse.ok(UserOut.model_validate(user))
+    is_reviewer = user.id in await skill_store.reviewer_ids(db)
+    return ApiResponse.ok(UserOut.model_validate(user).model_copy(update={"quality_reviewer": is_reviewer}))

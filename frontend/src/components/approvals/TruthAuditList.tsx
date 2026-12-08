@@ -3,8 +3,11 @@
  * change has a box to tick and its wording in a text box, so the administrator
  * chooses which to make and corrects any that are not quite right.
  */
+import { BRAND } from "@/lib/brand";
 import { cn } from "@/lib/utils";
 import type { AuditSelection } from "@/types/chat";
+
+const G = BRAND.assistantName;
 
 export interface AuditItem {
   proposal_id: string;
@@ -108,7 +111,7 @@ export function TruthAuditList({ payload, files, choices, onChange, disabled = f
           {notRaised > 0 && (
             <p>
               {notRaised} other finding{notRaised === 1 ? " was" : "s were"} left off this list (no usable
-              evidence, already waiting, or turned down before). Gerry&rsquo;s answer in the chat says which.
+              evidence, already waiting, or turned down before). {G}&rsquo;s answer in the chat says which.
             </p>
           )}
         </div>
@@ -178,7 +181,7 @@ export function TruthAuditList({ payload, files, choices, onChange, disabled = f
                             onClick={() => set(item.proposal_id, { text: item.proposed_text })}
                             className="font-normal text-primary underline"
                           >
-                            Put Gerry&rsquo;s wording back
+                            Put {G}&rsquo;s wording back
                           </button>
                         )}
                       </span>

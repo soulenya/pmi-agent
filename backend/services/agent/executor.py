@@ -447,6 +447,8 @@ class AgentExecutor:
             user_id=self.user_id,
             conversation_id=self.conversation_id,
             embedding_service=embedding_svc,
+            # A scheduled run is the only caller that starts from nothing.
+            unattended=self.fresh_context,
         )
 
         accumulated_content = ""

@@ -317,7 +317,9 @@ What a skill is allowed to do is worked out from the tools its steps use. Gerry 
 
 While Gerry is following a skill, any tool outside the ones it was approved with that would send, move, change or ingest something is refused for the rest of that turn. Ask for that step on its own.
 
-Approvals for skills appear in **Waiting for you**. The administrator can also edit a skill by hand, put an earlier approved version back in use, or retire it, from the Skills page. Quality reviewers are chosen by the administrator on the hub's **Users** page. Skills need this computer to be connected to the hub.
+Approvals for skills appear in **Waiting for you**. If you turn one down, say why: Gerry is shown your reason the next time she proposes that skill, and the same wording is not sent to you twice. The administrator can also edit a skill by hand, put an earlier approved version back in use, or retire it, from the Skills page. Quality reviewers are chosen by the administrator on the hub's **Users** page. Skills need this computer to be connected to the hub; if the hub cannot be reached, Gerry carries on without them.
+
+Scheduled tasks follow skills but never write or change one. A skill is only written down in a chat with a person.
 
 ### When something disagrees with company truth
 
@@ -335,7 +337,7 @@ The administrator can ask Gerry to check all of it: **"audit the company truth"*
 - **Make the ticked changes** writes only those, with the wording in their boxes. Each file that changed then comes back as a **Company truth edited** card for you to keep or undo.
 - Changes you leave unticked are turned down and are not suggested again. **Make no changes** turns the whole list down.
 
-A long audit can take more than one message. If Gerry stops part-way, tell her to continue, or audit one section at a time.
+Gerry has a limited number of steps in one answer and does not carry what she read into the next one. On a large truth folder she sends the list for the sections she got through and names the ones she did not reach; ask for those next ("audit the Suppliers section of company truth"). Auditing a section or two at a time gives the most thorough check.
 
 ### What Little Gerry can do automatically
 

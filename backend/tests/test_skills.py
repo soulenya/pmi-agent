@@ -5,6 +5,8 @@ The store is real (this process plays the hub); nothing here calls a model.
 
 from __future__ import annotations
 
+import asyncio
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -17,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from models.db.approval import ApprovalIntent
 from models.db.audit import AuditEvent
-from models.db.skill import Skill, SkillReview, SkillVersion
+from models.db.skill import QualityReviewer, Skill, SkillReview, SkillVersion
 from models.db.user import User
 from services import skill_scope
 from services import skills as svc
@@ -50,10 +52,12 @@ async def _person(db: AsyncSession, name: str, *, reviewer: bool = False) -> Use
         hashed_password=hash_password(PASSWORD),
         role="user",
         is_active=True,
-        quality_reviewer=reviewer,
     )
     db.add(user)
     await db.flush()
+    if reviewer:
+        db.add(QualityReviewer(user_id=user.id))
+        await db.flush()
     return user
 
 
@@ -156,6 +160,90 @@ async def test_a_consequential_skill_waits_for_the_administrator(client, auth_he
     rejected = await _version(db_session, saved["slug"], 2)
     assert rejected.state == "rejected" and rejected.decision_note == "Reports do not go in the Knowledge Base."
     assert (await svc.use(db_session, colleague, saved["slug"]))["version_no"] == 1
+
+    # The wording that was turned down is not put in front of the administrator again,
+    proposal = {"title": CONSEQUENTIAL["title"], "when_to_use": CONSEQUENTIAL["description"], "tools": CONSEQUENTIAL["tools"]}
+    again = await tools.dispatch_tool(
+        _ctx(db_session, colleague), "save_skill",
+        {**proposal, "procedure": CONSEQUENTIAL["body"] + "\n3. Call add_to_knowledge_base."},
+    )
+    assert again.startswith("Not proposed") and "Reports do not go in the Knowledge Base." in again
+    assert len(await svc._versions(db_session, rejected.skill_id)) == 2
+    # and a different wording comes with the reason it has to answer.
+    third = await tools.dispatch_tool(
+        _ctx(db_session, colleague), "save_skill",
+        {**proposal, "procedure": CONSEQUENTIAL["body"] + "\n3. Call create_task to say it is filed."},
+    )
+    assert "NOT in use" in third and "version 2 was turned down" in third and "Knowledge Base" in third
+
+
+@pytest.mark.asyncio
+async def test_only_the_administrator_designates_a_reviewer(client, auth_headers, db_session, store):
+    store.role = "admin"
+    lindsey = await _person(db_session, "Lindsey")
+    another_admin = await _person(db_session, "Sam")
+    another_admin.role = "admin"
+    await db_session.flush()
+
+    resp = await client.patch(
+        f"/users/{lindsey.id}", headers=await _headers(client, another_admin), json={"quality_reviewer": True}
+    )
+    assert resp.status_code == 403
+    assert await svc.reviewer_ids(db_session) == set()
+
+    resp = await client.patch(f"/users/{lindsey.id}", headers=auth_headers, json={"quality_reviewer": True})
+    assert resp.json()["data"]["quality_reviewer"] is True
+    assert (await db_session.get(QualityReviewer, lindsey.id)).designated_by == store.id
+    listed = {u["id"]: u["quality_reviewer"] for u in (await client.get("/users", headers=auth_headers)).json()["data"]}
+    assert listed[str(lindsey.id)] is True and listed[str(another_admin.id)] is False
+    assert await svc.can_decide(db_session, lindsey, "regulatory")
+    assert not await svc.can_decide(db_session, lindsey, "consequential")
+
+    resp = await client.patch(f"/users/{lindsey.id}", headers=auth_headers, json={"quality_reviewer": False})
+    assert resp.json()["data"]["quality_reviewer"] is False
+    assert not await svc.can_decide(db_session, lindsey, "regulatory")
+
+
+@pytest.mark.asyncio
+async def test_the_skill_list_has_a_ceiling_in_every_prompt(db_session, store):
+    for n in range(40):
+        await svc.save(
+            db_session, store,
+            **{**ROUTINE, "title": f"Digest number {n}", "description": f"When asked for digest {n}. " + "Long detail. " * 40},
+        )
+
+    block = await svc.prompt_block_for(db_session, store.id)
+
+    listed = [line for line in block.splitlines() if line.startswith("- digest-number-")]
+    assert 0 < len(listed) < 40 and all(len(line) < 230 for line in listed)
+    assert f"{40 - len(listed)} less-used skill(s) not listed" in block
+    assert sum(len(line) for line in listed) <= svc.MAX_INDEX_CHARS
+
+
+@pytest.mark.asyncio
+async def test_a_hub_that_does_not_answer_does_not_hold_up_chat(db_session, test_user, monkeypatch):
+    monkeypatch.setattr(settings, "hub_mode", False)
+    monkeypatch.setattr(hub, "configured", lambda: True)
+    monkeypatch.setattr(svc, "_INDEX_HUB_WAIT_SECONDS", 0.05)
+    svc._forget_index()
+    calls = 0
+
+    async def get_link(db, user_id):
+        return SimpleNamespace(user_id=user_id)
+
+    async def request(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(hub, "get_link", get_link)
+    monkeypatch.setattr(hub, "request", request)
+
+    started = time.monotonic()
+    assert await svc.prompt_block_for(db_session, test_user.id) == ""
+    assert await svc.prompt_block_for(db_session, test_user.id) == ""
+    assert calls == 1 and time.monotonic() - started < 2
+    svc._forget_index()
 
 
 @pytest.mark.asyncio
@@ -320,3 +408,14 @@ async def test_a_long_turn_is_reminded_once_to_write_the_job_down(db_session, st
 
     refused = await tools.execute_request_approval(ctx, {"intent_type": svc.SKILL_INTENT, "title": "x", "payload": {}})
     assert refused.startswith("Error:")
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_run_follows_skills_but_does_not_write_them(db_session, store):
+    ctx = tools.ToolContext(db_session, store.id, uuid.uuid4(), None, unattended=True)
+
+    out = await tools.dispatch_tool(ctx, "save_skill", {**ROUTINE, "when_to_use": ROUTINE["description"], "procedure": ROUTINE["body"]})
+    assert out.startswith("Not saved") and (await db_session.execute(select(Skill))).scalars().all() == []
+
+    results = [await tools.dispatch_tool(ctx, "get_approvals", {}) for _ in range(10)]
+    assert not any("Learning note" in text for text in results)
