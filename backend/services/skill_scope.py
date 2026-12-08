@@ -7,7 +7,12 @@ thing on it:
 * routine: reads, searches and drafts that stay on this side of an approval.
 * consequential: anything that sends, moves, changes or ingests.
 * regulatory: anything written by the regulatory or quality agents, or that
-  touches the standards a medical-device company answers to.
+  names the FDA, a federal rule, or an ISO standard (and the two other bodies
+  of rules the company works to, EU MDR and IEC 60601). General words such as
+  "compliance" or "SOP" do not make a skill regulatory.
+
+A regulatory skill is advisory: it may look things up and suggest references
+or solutions, and may not create, edit or change a document.
 
 A tool nobody has classified counts as consequential.
 """
@@ -41,14 +46,39 @@ _ROUTINE_TOOLS = frozenset(
 
 _REGULATORY_AGENTS = frozenset({"regulatory", "qms"})
 _REGULATORY_TOOLS = frozenset({"get_regulatory_status"})
+# FDA, federal and ISO only (Morgan, 2026-12-08): "SOP", "compliance" and the
+# like are used far too widely to mean regulatory work. ISO 8601 is a date format.
 _REGULATORY_WORDS = re.compile(
-    r"\b("
-    r"fda|510\s*\(?k\)?|eu[\s-]?mdr|mdr\s+2017|iso[\s-]?13485|iso[\s-]?14971|iec[\s-]?60601|"
-    r"regulatory|compliance|quality management|qms|capa|non-?conformance|"
-    r"design history file|dhf|dhr|risk management file|design control|"
-    r"standard operating procedure|sop|ifu"
+    r"\b(?:"
+    r"fda|food and drug administration|510\s*\(?k\)?|"
+    r"federal|cfr|"
+    r"iso(?![\s-]?8601)|"
+    r"eu[\s-]?mdr|iec[\s-]?60601"
     r")\b",
     re.IGNORECASE,
+)
+
+# Tools that create, edit, convert, copy, upload, file or delete a document.
+# A regulatory skill may use none of them: it suggests, a person changes.
+DOCUMENT_TOOLS = frozenset(
+    {
+        "request_drive_edit_permission",
+        "edit_drive_file",
+        "convert_drive_file",
+        "copy_drive_file",
+        "upload_to_drive",
+        "generate_file",
+        "create_docx",
+        "create_xlsx",
+        "create_deck",
+        "create_chart",
+        "create_google_form",
+        "add_to_knowledge_base",
+        "request_kb_deletion",
+        "manage_knowledge_base",
+        "manage_generated_file",
+        "file_invoice_from_email",
+    }
 )
 
 
@@ -90,6 +120,6 @@ REVIEW_CHECKLIST: tuple[tuple[str, str], ...] = (
     ("matches_controlled_source", "The procedure matches the current approved SOP or standard it relies on."),
     ("no_regulatory_decision", "It makes no regulatory claim or decision itself: a person decides."),
     ("sources_named_and_current", "Every source it relies on is named, and is the current revision."),
-    ("separate_approval_for_records", "It cannot send, file or change a controlled record without its own approval."),
+    ("changes_no_document", "It only looks things up and suggests references or solutions: it creates, edits or changes no document."),
     ("scope_no_wider_than_needed", "Its tools and scope are no wider than the task needs."),
 )

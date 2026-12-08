@@ -8842,10 +8842,20 @@ def _outside_loaded_skill(ctx: ToolContext, name: str) -> str | None:
     scope it was approved at.
     """
     loaded = getattr(ctx, "active_skill", None)
-    if not loaded or name in (loaded.get("tools") or ()):
+    if not loaded:
         return None
     from services import skill_scope
 
+    # A regulatory skill suggests; it never writes a document, listed or not.
+    if loaded.get("regulatory") and name in skill_scope.DOCUMENT_TOOLS:
+        return (
+            f'Refused: you are following the regulatory skill "{loaded.get("slug")}". On FDA, '
+            "federal or ISO work a skill may suggest references or solutions, but may not "
+            f"create, edit or change a document, so {name} was not run. Give the user your "
+            "suggestion in your answer and let them decide what to change."
+        )
+    if name in (loaded.get("tools") or ()):
+        return None
     if skill_scope.tool_class(name) != skill_scope.CONSEQUENTIAL:
         return None
     return (

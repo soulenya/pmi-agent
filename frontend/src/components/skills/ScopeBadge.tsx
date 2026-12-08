@@ -9,7 +9,7 @@ const SCOPE_STYLES: Record<string, string> = {
 const SCOPE_HINT: Record<string, string> = {
   routine: "Reads, searches and drafts only. In use as soon as it is written.",
   consequential: "Can send, move, change or ingest things. Waits for the administrator's approval.",
-  regulatory: "Regulated work. Waits for a signed review checklist.",
+  regulatory: "FDA, federal or ISO work. Suggests only, and waits for a signed review checklist.",
 };
 
 /** How much a skill can do, which decides who has to approve it. */

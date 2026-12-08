@@ -32,10 +32,17 @@ async def execute_view_skill(ctx: Any, args: dict[str, Any]) -> str:
         return f"Error: {exc}"
 
     tools = set(skill.get("allowed_tools") or [])
+    regulatory = skill.get("scope") == "regulatory"
     loaded = getattr(ctx, "active_skill", None)
     if loaded:
         tools |= set(loaded.get("tools") or ())
-    ctx.active_skill = {"slug": skill.get("slug"), "scope": skill.get("scope"), "tools": tools}
+        regulatory = regulatory or bool(loaded.get("regulatory"))
+    ctx.active_skill = {
+        "slug": skill.get("slug"),
+        "scope": skill.get("scope"),
+        "tools": tools,
+        "regulatory": regulatory,
+    }
     ctx.skill_touched = True
 
     lines = [
@@ -46,6 +53,11 @@ async def execute_view_skill(ctx: Any, args: dict[str, Any]) -> str:
         + ". For the rest of this turn any other tool that sends, moves, changes or ingests "
         "something is refused.",
     ]
+    if skill.get("scope") == "regulatory":
+        lines.append(
+            "This is regulatory work: suggest references or solutions only. Creating, editing "
+            "or changing a document is refused for the rest of this turn."
+        )
     refs = skill.get("brain_refs") or []
     if refs:
         lines.append(
@@ -151,8 +163,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "the result. NEVER put company facts in it (names, numbers, prices, dates, "
                 "addresses): say where to look each one up instead. List every tool the steps "
                 "call. You do not choose whether it is in use: a procedure that only reads and "
-                "drafts is in use at once; one that sends, moves, changes or ingests anything, "
-                "or touches regulatory or quality work, waits for a person's approval."
+                "drafts is in use at once; one that sends, moves, changes or ingests anything "
+                "waits for a person's approval. A skill about FDA, federal or ISO work waits "
+                "for a signed review and may only look things up and suggest references or "
+                "solutions: it is refused if any step creates, edits or changes a document."
             ),
             "parameters": {
                 "type": "object",
@@ -221,8 +235,9 @@ TOOL_DOCS = {
         "After a multi-step job likely to recur, or when the user corrects how you do one. Not "
         "for one-offs. Numbered steps, pitfalls, how to check the result; NEVER company facts "
         "(say where to look them up). List every tool the steps call. Reading and drafting "
-        "skills are in use at once; anything that sends, moves, changes or ingests, or touches "
-        "regulatory or quality work, waits for a person's approval. "
+        "skills are in use at once; anything that sends, moves, changes or ingests waits for a "
+        "person's approval. A skill about FDA, federal or ISO work waits for a signed review and "
+        "may only look things up and suggest: no step may create, edit or change a document. "
         "JSON: {\"name\": str, \"title\": str, \"when_to_use\": str, \"procedure\": str, "
         "\"tools\": [str], \"brain_subjects\": [str] optional, \"reason\": str, \"evidence\": str}."
     ),

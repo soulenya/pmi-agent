@@ -315,6 +315,14 @@ async def save(
     new_scope = scope_rules.compute_scope(tools=all_tools, text=text, agent=agent)
     if scope_rules.is_regulatory(agent=origin_agent, text="", tools=()):
         new_scope = scope_rules.REGULATORY
+    if new_scope == scope_rules.REGULATORY:
+        writes = sorted(t for t in all_tools if t in scope_rules.DOCUMENT_TOOLS)
+        if writes:
+            raise SkillError(
+                "This skill is regulatory (FDA, federal or ISO work), so it may look things up "
+                "and suggest references or solutions, but it may not create, edit or change a "
+                f"document. Take out: {', '.join(writes)}. Nothing was saved."
+            )
 
     if skill is not None and skill.status == "retired" and not by_hand:
         raise SkillError(

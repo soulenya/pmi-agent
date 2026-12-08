@@ -214,6 +214,44 @@ async def test_a_regulatory_skill_needs_a_reviewers_signed_checklist(client, aut
     await db_session.refresh(other)
     assert other.status == "approved"
 
+    # Once in use it still only suggests: nothing that writes a document runs.
+    turn = _ctx(db_session, colleague)
+    assert "suggest references or solutions only" in await tools.dispatch_tool(turn, "view_skill", {"name": "weekly-status-digest"})
+    refused = await tools.dispatch_tool(turn, "generate_file", {"filename": "gap.md", "content": "x"})
+    assert refused.startswith("Refused:") and "may not create, edit or change a document" in refused
+
+
+@pytest.mark.parametrize(
+    ("wording", "scope"),
+    [
+        ("Follow the SOP for supplier compliance and the quality management system.", "routine"),
+        ("Dates go in ISO 8601 format.", "routine"),
+        ("Check the FDA guidance first.", "regulatory"),
+        ("Look up the clause in 21 CFR 820.", "regulatory"),
+        ("Compare against ISO 14971.", "regulatory"),
+        ("Note any federal reporting duty.", "regulatory"),
+    ],
+)
+def test_only_fda_federal_and_iso_wording_makes_a_skill_regulatory(wording, scope):
+    assert skill_scope.compute_scope(tools=["search_knowledge_base"], text=wording, agent="") == scope
+
+
+@pytest.mark.asyncio
+async def test_a_regulatory_skill_may_suggest_but_not_change_a_document(db_session, store):
+    colleague = await _person(db_session, "Ada")
+    fda = {**ROUTINE, "title": "FDA guidance lookup"}
+
+    # Listed, or only mentioned in the steps: either way it is refused, even by hand.
+    with pytest.raises(svc.SkillError, match="may not create, edit or change a document. Take out: edit_drive_file"):
+        await svc.save(db_session, colleague, **{**fda, "tools": ["search_web", "edit_drive_file"]})
+    with pytest.raises(svc.SkillError, match="Take out: create_docx"):
+        await svc.save(db_session, store, by_hand=True, **{**fda, "body": fda["body"] + "\n4. Then call create_docx."})
+    assert (await db_session.execute(select(Skill))).scalars().all() == []
+
+    # The same steps outside regulatory work are an ordinary consequential skill.
+    plain = await svc.save(db_session, colleague, **{**ROUTINE, "tools": ["search_web", "edit_drive_file"]})
+    assert plain["version_scope"] == "consequential"
+
 
 @pytest.mark.asyncio
 async def test_only_the_administrator_edits_rolls_back_and_retires(client, auth_headers, db_session, store):

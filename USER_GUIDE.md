@@ -313,7 +313,7 @@ What a skill is allowed to do is worked out from the tools its steps use. Gerry 
 
 - **Routine** skills only read, search and draft. They are in use as soon as Gerry saves them, and every change is logged.
 - **Consequential** skills send, move, change or ingest something. They wait for the administrator's approval before first use and again after every change. The approved wording stays in use until a change is decided.
-- **Regulatory** skills are anything from the regulatory or quality agents, or touching FDA, EU MDR, ISO 13485, ISO 14971, IEC 60601 or QMS work. Gerry can only propose these. The administrator or a designated quality reviewer must confirm every item of a review checklist before one is used, and the signed checklist is kept with that version.
+- **Regulatory** skills are anything from the regulatory or quality agents, or naming the FDA, a federal rule (such as a CFR part), an ISO standard, EU MDR or IEC 60601. General words such as "compliance" or "SOP" do not make a skill regulatory. Gerry can only propose these. The administrator or a designated quality reviewer must confirm every item of a review checklist before one is used, and the signed checklist is kept with that version. A regulatory skill may look things up and suggest references or solutions, and that is all: one with any step that creates, edits or changes a document is refused when it is saved, and those steps are refused while one is being followed.
 
 While Gerry is following a skill, any tool outside the ones it was approved with that would send, move, change or ingest something is refused for the rest of that turn. Ask for that step on its own.
 
