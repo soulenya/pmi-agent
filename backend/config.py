@@ -168,6 +168,11 @@ class Settings(BaseSettings):
     # tasks (e.g. search → fetch many threads → build a doc → upload) need many
     # rounds; this caps runaway loops while leaving generous headroom.
     agent_max_tool_rounds: int = 30
+    # How much tool output (characters) one turn may hold before the oldest
+    # results are cleared and replaced by notes. Every round sends all of it
+    # again, and past the model's limit the whole turn is refused. 0 turns
+    # this off. See services/agent/working_memory.py.
+    agent_context_budget_chars: int = 240_000
 
     # ── Storage ──────────────────────────────────────────────────────────────
     # Root directory where encrypted document files are stored

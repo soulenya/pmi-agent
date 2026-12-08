@@ -319,6 +319,8 @@ While Gerry is following a skill, any tool outside the ones it was approved with
 
 Approvals for skills appear in **Waiting for you**. If you turn one down, say why: Gerry is shown your reason the next time she proposes that skill, and the same wording is not sent to you twice. The administrator can also edit a skill by hand, put an earlier approved version back in use, or retire it, from the Skills page. Quality reviewers are chosen by the administrator on the hub's **Users** page. Skills need this computer to be connected to the hub; if the hub cannot be reached, Gerry carries on without them.
 
+A skill that nobody has used for 90 days is retired automatically, so the list Gerry reads stays short and current. Nothing is deleted: its history stays, the administrator gets a notification naming it, and the Skills page shows the date an unused skill is due to retire once that is within 30 days. To bring one back, the administrator opens it and chooses **Put this version back in use**. A skill with a change waiting for review is not retired.
+
 Scheduled tasks follow skills but never write or change one. A skill is only written down in a chat with a person.
 
 ### When something disagrees with company truth
@@ -344,6 +346,12 @@ Gerry has a limited number of steps in one answer and does not carry what she re
 Company truth lives in Drive, and each computer keeps a copy. The copy is refreshed when Little Gerry starts, every 15 minutes while she is running, and straight away on the hub and on your own computer when you approve a suggestion or an audit list, or keep or undo an edit. Everyone else's Gerry has the change within 15 minutes. A change you have approved but not yet kept is already in Drive, so it is carried the same way, and so is the undo if you undo it.
 
 The whole truth folder can hold up to 24,000 characters. A change that would take it past that is refused, with nothing written.
+
+### Long jobs
+
+A job with a lot of reading, such as going through dozens of emails or several long documents, no longer stops with an error when it has read more than the model can hold. When that point is near, Gerry writes herself notes on what she has read so far, clears the oldest results and carries on from the notes; the chat shows **Writing notes on what I have read so far…** while she does. The notes keep names, dates, figures and links exactly, and anything not in them she reads again rather than recalls.
+
+Two limits remain. Gerry has a set number of steps in one answer, and what she reads in one answer is not carried into the next. When she runs out of steps she now ends by saying what is done and what remains, so **"carry on"** picks up from there.
 
 ### What Little Gerry can do automatically
 

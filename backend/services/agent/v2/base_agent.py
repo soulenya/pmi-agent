@@ -129,7 +129,19 @@ class BaseAgent:
                 lc_messages.append(AIMessage(content=content))
             # tool/system messages are omitted from history conversion
 
+        from services.agent.working_memory import NOTES_STATUS, WorkingMemory, cleared_status
+
+        task = next((str(m.get("content") or "") for m in reversed(messages) if m.get("role") == "user"), "")
+        memory = WorkingMemory(task)
+
         for _round in range(max_rounds):
+            # A long job's earliest results make way for notes before the
+            # model's limit is reached and the provider refuses the turn.
+            if memory.due():
+                yield {"type": "tool_running", "tool": "working_memory", "label": NOTES_STATUS}
+                cleared = await memory.condense(self._write_notes)
+                yield {"type": "tool_done", "tool": "working_memory", "label": cleared_status(cleared)}
+
             try:
                 response = await self._llm_with_tools.ainvoke(lc_messages)
             except Exception as exc:
@@ -182,11 +194,28 @@ class BaseAgent:
                     yield self.ctx.pending_confirmation
                     self.ctx.pending_confirmation = None
 
-                lc_messages.append(
-                    ToolMessage(content=str(result), tool_call_id=tc_id)
+                at = len(lc_messages)
+                lc_messages.append(ToolMessage(content=str(result), tool_call_id=tc_id))
+                memory.add(
+                    tool_name, tc_args, str(result),
+                    lambda text, at=at, tc_id=tc_id: lc_messages.__setitem__(
+                        at, ToolMessage(content=text, tool_call_id=tc_id)
+                    ),
                 )
 
         yield {"type": "done"}
+
+    async def _write_notes(self, request: str) -> str:
+        """One model call, no tools: the notes that replace a long turn's oldest results."""
+        from services.agent.working_memory import NOTES_SYSTEM
+
+        response = await self.llm.ainvoke([SystemMessage(content=NOTES_SYSTEM), HumanMessage(content=request)])
+        content = response.content
+        if isinstance(content, str):
+            return content
+        return "".join(
+            block.get("text", "") for block in content if isinstance(block, dict) and block.get("type") == "text"
+        )
 
     @staticmethod
     def _normalize_tool_args(args: Any) -> dict[str, Any]:

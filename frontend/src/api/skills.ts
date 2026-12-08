@@ -44,6 +44,10 @@ export interface Skill {
   use_count: number;
   last_used_at: string | null;
   retired_at: string | null;
+  /** Why it was retired: the administrator's reason, or that nobody used it. */
+  retire_note: string;
+  /** When an approved skill will be retired if nobody follows it before then. */
+  retires_on: string | null;
   created_at: string | null;
   updated_at: string | null;
   has_pending_version: boolean;

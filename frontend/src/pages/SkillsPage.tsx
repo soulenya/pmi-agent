@@ -49,6 +49,13 @@ function day(iso: string | null): string {
   return iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
 }
 
+/** Says so once a skill is within 30 days of being retired for lack of use. */
+function retiresSoon(skill: Pick<Skill, "status" | "retires_on">): string {
+  if (skill.status !== "approved" || !skill.retires_on) return "";
+  const days = Math.ceil((new Date(skill.retires_on).getTime() - Date.now()) / 86_400_000);
+  return days <= 30 ? `Retires ${day(skill.retires_on)} if not used` : "";
+}
+
 function times(n: number): string {
   return n === 0 ? "not used yet" : `used ${n} time${n === 1 ? "" : "s"}`;
 }
@@ -211,6 +218,7 @@ function SkillRow({ skill, active, onOpen }: { skill: Skill; active: boolean; on
         <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
           <span className={skill.status === "retired" ? "" : "font-medium text-foreground"}>{STATUS_LABEL[skill.status]}</span>
           <span>· {times(skill.use_count)}</span>
+          {retiresSoon(skill) && <span className="text-amber-700 dark:text-amber-400">· {retiresSoon(skill)}</span>}
           {skill.has_pending_version && <PendingMark />}
         </span>
       </button>
@@ -346,6 +354,21 @@ function SkillPanel({
               {data.created_at ? `, created ${day(data.created_at)}` : ""}
               {data.retired_at ? `, retired ${day(data.retired_at)}` : ""}
             </dd>
+            {data.status === "retired" && data.retire_note && (
+              <>
+                <dt className="text-xs text-muted-foreground">Why retired</dt>
+                <dd className="whitespace-pre-wrap break-words">
+                  {data.retire_note}
+                  {canManage ? " Put a version back in use below to bring it back." : ""}
+                </dd>
+              </>
+            )}
+            {retiresSoon(data) && (
+              <>
+                <dt className="text-xs text-muted-foreground">Unused</dt>
+                <dd>{retiresSoon(data)}. Skills nobody follows for 90 days are retired; the history stays.</dd>
+              </>
+            )}
             <dt className="text-xs text-muted-foreground">Tools it may use</dt>
             <dd>
               <Names names={shown?.allowed_tools ?? []} none="None" mono />
@@ -377,7 +400,9 @@ function SkillPanel({
                   key={v.id}
                   version={v}
                   checklist={checklist}
-                  canRollBack={canManage && v.state === "superseded"}
+                  retired={data.status === "retired"}
+                  // A retired skill comes back by putting the version it had, or an earlier one, in use.
+                  canRollBack={canManage && (v.state === "superseded" || (v.state === "active" && data.status === "retired"))}
                   rollingBack={action?.kind === "rollback" && action.versionNo === v.version_no}
                   busy={rollback.isPending}
                   error={error}
@@ -466,6 +491,7 @@ function ReasonBox({
 function VersionRow({
   version: v,
   checklist,
+  retired,
   canRollBack,
   rollingBack,
   busy,
@@ -476,6 +502,8 @@ function VersionRow({
 }: {
   version: SkillVersion;
   checklist: SkillChecklistItem[];
+  /** The skill is retired: nothing is in use, and putting a version back brings it back. */
+  retired: boolean;
   canRollBack: boolean;
   rollingBack: boolean;
   busy: boolean;
@@ -497,7 +525,7 @@ function VersionRow({
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">Version {v.version_no}</span>
         <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", STATE_STYLE[v.state] ?? "bg-muted text-muted-foreground")}>
-          {STATE_LABEL[v.state] ?? v.state}
+          {retired && v.state === "active" ? "Was in use" : (STATE_LABEL[v.state] ?? v.state)}
         </span>
         <ScopeBadge scope={v.scope} />
         <span className="ml-auto text-xs text-muted-foreground">
@@ -550,16 +578,20 @@ function VersionRow({
         </button>
         {canRollBack && !rollingBack && (
           <button onClick={onStart} className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
-            <RotateCcw className="h-3.5 w-3.5" /> Roll back to this version
+            <RotateCcw className="h-3.5 w-3.5" /> {retired ? "Put this version back in use" : "Roll back to this version"}
           </button>
         )}
       </div>
       {rollingBack && (
         <div className="mt-2">
           <ReasonBox
-            title={`Put version ${v.version_no} back in use? The version in use now stays in the history.`}
-            placeholder="Why go back to this version?"
-            confirm="Roll back"
+            title={
+              retired
+                ? `Put version ${v.version_no} back in use? The skill comes out of retirement.`
+                : `Put version ${v.version_no} back in use? The version in use now stays in the history.`
+            }
+            placeholder={retired ? "Why bring it back?" : "Why go back to this version?"}
+            confirm={retired ? "Put back in use" : "Roll back"}
             busy={busy}
             error={error}
             onCancel={onCancel}

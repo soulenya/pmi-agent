@@ -8,17 +8,19 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from models.db.approval import ApprovalIntent
 from models.db.audit import AuditEvent
+from models.db.notification import Notification
 from models.db.skill import QualityReviewer, Skill, SkillReview, SkillVersion
 from models.db.user import User
 from services import skill_scope
@@ -422,3 +424,54 @@ async def test_a_scheduled_run_follows_skills_but_does_not_write_them(db_session
 
     results = [await tools.dispatch_tool(ctx, "get_approvals", {}) for _ in range(10)]
     assert not any("Learning note" in text for text in results)
+
+
+async def _left_alone_for(db: AsyncSession, slug: str, days: int) -> Skill:
+    """As if nobody had followed or touched this skill for that long."""
+    then = datetime.now(timezone.utc) - timedelta(days=days)
+    await db.execute(update(Skill).where(Skill.slug == slug).values(updated_at=then, last_used_at=then))
+    skill = (await db.execute(select(Skill).where(Skill.slug == slug))).scalar_one()
+    await db.refresh(skill)
+    return skill
+
+
+@pytest.mark.asyncio
+async def test_a_skill_nobody_uses_is_retired_and_the_administrator_can_bring_it_back(db_session, store):
+    colleague = await _person(db_session, "Ada")
+    await svc.save(db_session, colleague, **ROUTINE)
+    await svc.save(db_session, colleague, **{**ROUTINE, "title": "Daily digest"})
+    await _left_alone_for(db_session, "daily-digest", 30)
+    stale = await _left_alone_for(db_session, "weekly-status-digest", 100)
+
+    assert await svc.retire_unused(db_session) == ["weekly-status-digest"]
+
+    await db_session.refresh(stale)
+    assert stale.status == "retired" and stale.retire_note == "Retired automatically: not used for 100 days."
+    assert [r["slug"] for r in await svc.index(db_session)] == ["daily-digest"]
+    with pytest.raises(svc.SkillError, match="retired"):
+        await svc.use(db_session, colleague, "weekly-status-digest")
+    logged = (
+        await db_session.execute(
+            select(AuditEvent).where(AuditEvent.event_type == "skill.retired", AuditEvent.entity_id == stale.id)
+        )
+    ).scalar_one()
+    assert logged.actor_id is None and logged.payload["automatic"] is True
+    (told,) = (await db_session.execute(select(Notification).where(Notification.entity_type == "skill"))).scalars().all()
+    assert told.user_id == store.id and "Weekly status digest" in told.message
+
+    # Putting its version back in use brings it back, and starts the clock again.
+    back = await svc.rollback(db_session, store, stale.id, 1, "Still how we do it.")
+    assert back["status"] == "approved" and back["retire_note"] == "" and back["retires_on"]
+    assert await svc.retire_unused(db_session) == []
+
+
+@pytest.mark.asyncio
+async def test_a_skill_with_a_change_waiting_for_review_is_left_for_its_reviewer(client, auth_headers, db_session, store):
+    colleague = await _person(db_session, "Ada")
+    saved = await svc.save(db_session, colleague, **CONSEQUENTIAL)
+    (ask,) = await _asks(db_session, str((await _version(db_session, saved["slug"], 1)).id))
+    await client.post(f"/approvals/{ask.id}/resolve", headers=auth_headers, json={"approved": True})
+    await svc.save(db_session, colleague, **{**CONSEQUENTIAL, "body": CONSEQUENTIAL["body"] + "\n3. Call create_task."})
+    await _left_alone_for(db_session, saved["slug"], 200)
+
+    assert await svc.retire_unused(db_session) == []

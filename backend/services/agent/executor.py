@@ -41,6 +41,7 @@ from services.agent.guardrails import (
     WRITING_STYLE_NOTE,
 )
 from services.agent.tools import TOOL_DEFINITIONS, ToolContext, artifact_links_for, dispatch_tool
+from services.agent.working_memory import NOTES_STATUS, NOTES_SYSTEM, WorkingMemory, cleared_status
 from services.agent.brain_tools import CHATS_PROMPT_GUIDE as _BRAIN_CHATS_GUIDE, PROMPT_GUIDE as _BRAIN_PROMPT_GUIDE
 from brand import escape_braces, get_brand
 from services.embeddings.service import get_embedding_service_for_db
@@ -377,6 +378,13 @@ class AgentExecutor:
     def _stop_requested(self) -> bool:
         return self.stop_event is not None and self.stop_event.is_set()
 
+    async def _write_notes(self, request: str) -> str:
+        """One model call, no tools: the notes that replace a long turn's oldest results."""
+        chunk = await self.ollama.chat(
+            [{"role": "system", "content": NOTES_SYSTEM}, {"role": "user", "content": request}]
+        )
+        return chunk.content or ""
+
     @classmethod
     async def create(cls, db: AsyncSession, user_id, conversation_id) -> "AgentExecutor":
         """Factory that resolves the active LLM client from system settings."""
@@ -455,8 +463,26 @@ class AgentExecutor:
         cited_chunk_ids: list[str] = []
         turn_artifacts: list[dict] = []  # "take me to it" chips for created things
         self.collected_links = []
+        memory = WorkingMemory(user_text)
 
         for _round in range(MAX_TOOL_ROUNDS):
+            # A long job's earliest results make way for notes before the
+            # model's limit is reached and the provider refuses the turn.
+            if memory.due():
+                yield WSToolStatus(
+                    tool_name="working_memory",
+                    status="running",
+                    label=NOTES_STATUS,
+                    conversation_id=str(self.conversation_id),
+                ).model_dump_json()
+                cleared = await memory.condense(self._write_notes)
+                yield WSToolStatus(
+                    tool_name="working_memory",
+                    status="done",
+                    label=cleared_status(cleared),
+                    conversation_id=str(self.conversation_id),
+                ).model_dump_json()
+
             tool_calls_this_round: list[dict] = []
             content_this_round = ""
             final_tokens = 0
@@ -618,24 +644,37 @@ class AgentExecutor:
                     yield _json.dumps(tool_ctx.pending_confirmation)
                     tool_ctx.pending_confirmation = None
 
-                if _use_prompt_tools:
-                    # Inject result as a user message so the model can read it
-                    messages.append({"role": "user", "content": f"[Tool result for {tool_name}]:\n{result}\n\nNow answer the user's original question using this data. Do NOT make up any information."})
-                else:
+                def _result_message(text: str, tc_id=tc_id, tool_name=tool_name) -> dict[str, Any]:
+                    if _use_prompt_tools:
+                        # Inject result as a user message so the model can read it
+                        return {"role": "user", "content": f"[Tool result for {tool_name}]:\n{text}\n\nNow answer the user's original question using this data. Do NOT make up any information."}
                     # Use the client's provider-correct format (OpenAI needs tool_call_id,
                     # Anthropic needs tool_use_id in a content block, Ollama just uses role=tool)
-                    messages.append(self.ollama.build_tool_result_message(tc_id, tool_name, result))
+                    return self.ollama.build_tool_result_message(tc_id, tool_name, text)
+
+                at = len(messages)
+                messages.append(_result_message(result))
+                memory.add(
+                    tool_name, args, str(result),
+                    lambda text, at=at, build=_result_message: messages.__setitem__(at, build(text)),
+                )
 
         # Exceeded MAX_TOOL_ROUNDS. Rather than dropping the work (or returning a
         # bare error), make one FINAL streaming call with NO tools so the model is
         # forced to write its answer from everything it has already gathered.
         accumulated_content += content_this_round
+        if memory.due():
+            await memory.condense(self._write_notes)
         messages.append({
             "role": "user",
             "content": (
                 "You have reached the maximum number of tool calls for this turn. "
                 "Do NOT call any more tools. Using everything you have gathered so "
-                "far, write your complete final answer now."
+                "far, write your complete final answer now. If the job is not finished, "
+                "say so plainly and end with what is done, what you found that the rest "
+                "depends on (names, figures, ids, links), and what remains, so that it "
+                "can be carried on in the next message: what you read in this turn is "
+                "not kept."
             ),
         })
 

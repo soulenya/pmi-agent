@@ -25,10 +25,10 @@ import logging
 import re
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from brand import get_brand
@@ -54,6 +54,10 @@ _INDEX_TTL_SECONDS = 60.0
 # leave a hub alone that did not answer.
 _INDEX_HUB_WAIT_SECONDS = 5.0
 _INDEX_RETRY_SECONDS = 300.0
+# A skill nobody has followed, changed or put back for this long is taken out
+# of use. Its history stays, and the administrator can put it back.
+RETIRE_UNUSED_AFTER_DAYS = 90
+UPKEEP_EVERY_SECONDS = 24 * 3600
 
 
 class SkillError(Exception):
@@ -159,9 +163,20 @@ def _skill_row(s: Skill) -> dict[str, Any]:
         "use_count": s.use_count,
         "last_used_at": _iso(s.last_used_at),
         "retired_at": _iso(s.retired_at),
+        "retire_note": s.retire_note or "",
+        # When it will be retired if nobody follows it before then.
+        "retires_on": _iso(_idle_since(s) + timedelta(days=RETIRE_UNUSED_AFTER_DAYS))
+        if s.status == "approved" and _idle_since(s) is not None
+        else None,
         "created_at": _iso(s.created_at),
         "updated_at": _iso(s.updated_at),
     }
+
+
+def _idle_since(s: Skill) -> datetime | None:
+    """When this skill was last followed, changed or put back in use."""
+    stamps = [t for t in (s.last_used_at, s.updated_at) if t is not None]
+    return max(stamps) if stamps else None
 
 
 def _slugify(text: str) -> str:
@@ -279,6 +294,7 @@ async def _activate(db: AsyncSession, skill: Skill, version: SkillVersion) -> No
     skill.scope = version.scope
     skill.status = "approved"
     skill.retired_at = None
+    skill.retire_note = ""
     await db.flush()
 
 
@@ -657,17 +673,86 @@ async def retire(db: AsyncSession, actor: User, skill_id: uuid.UUID, reason: str
     skill = await db.get(Skill, skill_id)
     if skill is None:
         raise SkillError("That skill does not exist.")
+    await _take_out_of_use(db, skill, actor=actor, note=(reason or "").strip()[:2000])
+    _forget_index()
+    return await detail(db, skill.id)
+
+
+async def _take_out_of_use(
+    db: AsyncSession, skill: Skill, *, actor: User | None, note: str, automatic: bool = False
+) -> None:
     skill.status = "retired"
     skill.retired_at = datetime.now(timezone.utc)
+    skill.retire_note = note
     for v in await _versions(db, skill.id):
         if v.state == "pending":
             v.state = "rejected"
             v.decision_note = "The skill was retired before this was decided."
-            await _close_intents(db, v.id, ApprovalStatus.CANCELLED, resolved_by=actor.id)
+            await _close_intents(
+                db, v.id, ApprovalStatus.CANCELLED, resolved_by=actor.id if actor is not None else None
+            )
     await db.flush()
-    await _audit(db, "skill.retired", actor, skill, {"reason": (reason or "").strip()[:2000]})
+    await _audit(db, "skill.retired", actor, skill, {"reason": note, "automatic": automatic})
+
+
+async def retire_unused(db: AsyncSession, *, now: datetime | None = None) -> list[str]:
+    """Retire every approved skill nobody has followed for RETIRE_UNUSED_AFTER_DAYS.
+
+    The list the assistant reads every turn only earns its place with skills
+    that get used, and a procedure left unread for months may no longer be
+    how the job is done. Nothing is deleted: the history stays, the audit
+    log says it was automatic, the administrator is told, and putting a
+    version back in use starts the clock again. A skill with a change waiting
+    for review is left for its reviewer. Returns the slugs. Does not commit.
+    """
+    from repositories.conversation_repo import NotificationRepository
+
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=RETIRE_UNUSED_AFTER_DAYS)
+    stale = list(
+        (
+            await db.execute(
+                select(Skill)
+                .where(
+                    Skill.status == "approved",
+                    Skill.updated_at < cutoff,
+                    or_(Skill.last_used_at.is_(None), Skill.last_used_at < cutoff),
+                )
+                .order_by(Skill.title)
+            )
+        ).scalars()
+    )
+    retired: list[Skill] = []
+    for skill in stale:
+        if any(v.state == "pending" for v in await _versions(db, skill.id)):
+            continue
+        idle = (now - (_idle_since(skill) or cutoff)).days
+        await _take_out_of_use(
+            db, skill, actor=None, automatic=True,
+            note=f"Retired automatically: not used for {idle} days.",
+        )
+        retired.append(skill)
+    if not retired:
+        return []
+    titles = ", ".join(f'"{s.title}"' for s in retired[:8]) + (" and others" if len(retired) > 8 else "")
+    for owner in await _approvers(db, scope_rules.CONSEQUENTIAL):
+        await NotificationRepository(db).create(
+            user_id=owner.id,
+            type="system_alert",
+            title=(
+                f"{len(retired)} skill{'s' if len(retired) != 1 else ''} retired: "
+                f"not used for {RETIRE_UNUSED_AFTER_DAYS} days"
+            ),
+            message=(
+                f"{titles}. {get_brand().assistant_name} no longer follows "
+                f"{'them' if len(retired) != 1 else 'it'}. To bring one back, open it on the Skills "
+                "page and put a version back in use."
+            ),
+            entity_type="skill",
+            entity_id=retired[0].id if len(retired) == 1 else None,
+        )
     _forget_index()
-    return await detail(db, skill.id)
+    return [s.slug for s in retired]
 
 
 async def use(db: AsyncSession, actor: User, slug: str) -> dict[str, Any]:

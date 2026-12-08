@@ -58,6 +58,7 @@ def upgrade() -> None:
             use_count               integer NOT NULL DEFAULT 0,
             last_used_at            timestamptz,
             retired_at              timestamptz,
+            retire_note             text NOT NULL DEFAULT '',
             created_at              timestamptz NOT NULL DEFAULT now(),
             updated_at              timestamptz NOT NULL DEFAULT now()
         )

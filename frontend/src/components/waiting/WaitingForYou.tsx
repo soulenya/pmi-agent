@@ -150,6 +150,7 @@ export function notificationRoute(notif: Notification): string | null {
     return thread ? `/inbox?thread=${thread}` : "/inbox";
   }
   if (notif.entity_type === "email_draft") return "/inbox?view=drafts";
+  if (notif.entity_type === "skill") return "/skills";
   if (notif.type === "chat_mention" && notif.entity_id) return `/team?channel=${notif.entity_id}`;
   switch (notif.type) {
     case "task_due":

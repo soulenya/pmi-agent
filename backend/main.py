@@ -733,6 +733,26 @@ async def _company_context_sync_loop() -> None:
         await _company_context_sync_once(startup=False)
 
 
+async def _skill_upkeep_loop() -> None:
+    """Retire learned skills nobody has followed for months. Runs where the skills are kept."""
+    from services import skills as skill_store
+
+    if not (skill_store.enabled() and skill_store.stored_here()):
+        return
+    await asyncio.sleep(600)
+    while True:
+        try:
+            retired: list[str] = []
+            async for db in get_db():
+                retired = await skill_store.retire_unused(db)
+                await db.commit()
+            if retired:
+                logger.info("Skill upkeep: retired %d unused skill(s): %s", len(retired), ", ".join(retired))
+        except Exception:
+            logger.exception("Skill upkeep failed")
+        await asyncio.sleep(skill_store.UPKEEP_EVERY_SECONDS)
+
+
 async def _hub_client_fetch_once() -> None:
     """Collect the hub sign-in client from Drive so nobody has to place a file."""
     try:
@@ -833,7 +853,9 @@ async def lifespan(app: FastAPI):
     chat_backfill_task = asyncio.create_task(_hub_chat_backfill_once())
     brain_conv_task = asyncio.create_task(_brain_conversations_loop())
     inquiries_task = asyncio.create_task(_website_inquiries_loop())
+    skill_upkeep_task = asyncio.create_task(_skill_upkeep_loop())
     yield
+    skill_upkeep_task.cancel()
     inquiries_task.cancel()
     bg_task.cancel()
     drive_task.cancel()
@@ -848,7 +870,7 @@ async def lifespan(app: FastAPI):
     hub_client_task.cancel()
     chat_backfill_task.cancel()
     brain_conv_task.cancel()
-    for _t in (bg_task, drive_task, assistant_task, scheduler_task, catalog_task, meeting_task, cleanup_task, backup_task, gmail_task, company_ctx_task, hub_client_task, chat_backfill_task, brain_conv_task, inquiries_task):
+    for _t in (bg_task, drive_task, assistant_task, scheduler_task, catalog_task, meeting_task, cleanup_task, backup_task, gmail_task, company_ctx_task, hub_client_task, chat_backfill_task, brain_conv_task, inquiries_task, skill_upkeep_task):
         try:
             await _t
         except asyncio.CancelledError:
