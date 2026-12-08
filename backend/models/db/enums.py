@@ -68,6 +68,9 @@ class IntentType(str, enum.Enum):
     # A suggested change to company truth, with its evidence. Approve writes it
     # to the Drive file and raises the review of the result; reject is remembered.
     TRUTH_PROPOSAL = "truth_proposal"
+    # What an audit of company truth recommends, file by file. Approve makes the
+    # ticked changes (as the administrator worded them); the rest are turned down.
+    TRUTH_AUDIT = "truth_audit"
     # A new or changed learned skill that is consequential or regulatory.
     # Approve puts that version in use; reject leaves things as they were.
     SKILL_CHANGE = "skill_change"

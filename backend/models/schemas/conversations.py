@@ -134,6 +134,15 @@ class ApprovalOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class AuditSelection(BaseModel):
+    """One line of a company-truth audit list, as the administrator left it."""
+
+    proposal_id: str = Field(max_length=64)
+    selected: bool = False
+    # The wording to write. Left out, the suggested wording is used.
+    text: str | None = Field(None, max_length=4_000)
+
+
 class ResolveApprovalRequest(BaseModel):
     approved: bool
     rejection_reason: str | None = Field(None, max_length=1000)
@@ -142,6 +151,8 @@ class ResolveApprovalRequest(BaseModel):
     corrected_text: str | None = Field(None, max_length=40_000)
     # Approving a regulatory skill: the review checklist as the reviewer ticked it.
     checklist: dict[str, bool] | None = None
+    # Approving a company-truth audit: which changes to make, and their wording.
+    selections: list[AuditSelection] | None = Field(None, max_length=60)
 
 
 class EditApprovalRequest(BaseModel):

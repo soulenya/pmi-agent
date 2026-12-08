@@ -104,6 +104,16 @@ export interface ResolveApprovalRequest {
   corrected_text?: string;
   /** Deciding a regulatory skill: the review checklist as the reviewer ticked it. */
   checklist?: Record<string, boolean>;
+  /** Approving a company-truth audit: which changes to make, and their wording. */
+  selections?: AuditSelection[];
+}
+
+/** One line of a company-truth audit list, as the administrator left it. */
+export interface AuditSelection {
+  proposal_id: string;
+  selected: boolean;
+  /** The wording to write; left out, Gerry's suggested wording is used. */
+  text?: string;
 }
 
 // ── Notifications ─────────────────────────────────────────────────────────────

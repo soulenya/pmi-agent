@@ -406,13 +406,41 @@ async def apply_approved_truth_change(
     summary: str,
     conversation_id: uuid.UUID | str | None = None,
 ):
-    """Write a change its owner has just approved into a company-truth file.
+    """Write one change its owner has just approved into a company-truth file.
 
-    The approval named the exact wording, so no per-file grant is involved; the
-    result still goes back to the owner as a review, like any other change to
-    company truth. Returns that review's approval. Raises ``DriveEditError``
-    and changes nothing when the file no longer reads the way the suggestion
-    assumed.
+    Returns the review raised for the result. Raises ``DriveEditError`` and
+    changes nothing when the file no longer reads the way the suggestion assumed.
+    """
+    review, problems = await apply_approved_truth_changes(
+        db, owner, file_id, [(current_text, proposed_text)],
+        summary=summary, conversation_id=conversation_id,
+    )
+    if problems[0]:
+        raise DriveEditError(problems[0])
+    return review
+
+
+async def apply_approved_truth_changes(
+    db: AsyncSession,
+    owner,
+    file_id: str,
+    changes: list[tuple[str, str]],
+    *,
+    summary: str,
+    conversation_id: uuid.UUID | str | None = None,
+):
+    """Write changes their owner has just approved into one company-truth file.
+
+    Each change is ``(wording to replace, wording to put there)``; an empty
+    first part adds a line at the end. The approval named the exact wording, so
+    no per-file grant is involved; the result still goes back to the owner as
+    one review for the file, like any other change to company truth.
+
+    Returns ``(review approval or None, problems)``: ``problems`` has one entry
+    per change, "" for one that was made, otherwise why it was not (its wording
+    is no longer in the file, or is there more than once). The file is written
+    once, with the changes that could be made. Raises ``DriveEditError`` and
+    changes nothing when the file itself cannot be changed.
     """
     from services import company_context
 
@@ -431,23 +459,31 @@ async def apply_approved_truth_change(
 
     before = await _read_text(file_id)
     text = _plain(before) if mime == DOC_MIME else before
-    current = current_text or ""
-    addition = (proposed_text or "").strip("\n")
-    if current:
-        found = text.count(current)
+    new_text = text
+    problems: list[str] = []
+    for current_text, proposed_text in changes:
+        current = current_text or ""
+        if not current:
+            addition = (proposed_text or "").strip("\n")
+            new_text = (new_text.rstrip("\n") + "\n" if new_text.strip() else "") + addition + "\n"
+            problems.append("")
+            continue
+        found = new_text.count(current)
         if found == 0:
-            raise DriveEditError(
-                f'The wording this suggestion would replace is no longer in "{name}": the file '
-                "has changed since it was raised. Nothing was changed."
+            problems.append(
+                f'The wording this would replace is no longer in "{name}": the file has '
+                "changed since it was suggested. Nothing was changed."
             )
-        if found > 1:
-            raise DriveEditError(
-                f'The wording this suggestion would replace appears {found} times in "{name}", '
-                "so it is not clear which to change. Nothing was changed."
+        elif found > 1:
+            problems.append(
+                f'The wording this would replace appears {found} times in "{name}", so it is '
+                "not clear which to change. Nothing was changed."
             )
-        new_text = text.replace(current, proposed_text, 1)
-    else:
-        new_text = (text.rstrip("\n") + "\n" if text.strip() else "") + addition + "\n"
+        else:
+            new_text = new_text.replace(current, proposed_text, 1)
+            problems.append("")
+    if new_text == text:
+        return None, [p or f'"{name}" already reads this way.' for p in problems]
 
     cached = len(await company_context._read_setting(db, company_context.KEY_MD, ""))
     if cached and cached + len(new_text) - len(text) > company_context.MAX_COMPANY_CONTEXT_CHARS:
@@ -464,11 +500,12 @@ async def apply_approved_truth_change(
         raise DriveEditError(f'Google would not save the change to "{name}": {exc}') from exc
     try:
         after = await _read_text(file_id)
-        return await raise_truth_review(
+        review = await raise_truth_review(
             db, owner.id, meta, file_id,
             mode="approved suggestion", summary=summary, before=before, after=after,
             conversation_id=conversation_id, via="approved suggestion",
         )
+        return review, problems
     except Exception as exc:  # noqa: BLE001 — an unreviewed change must not stand
         logger.exception("Company truth change to %s could not be put up for review", file_id)
         try:

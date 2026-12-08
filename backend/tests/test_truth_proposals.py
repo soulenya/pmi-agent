@@ -27,7 +27,10 @@ from services.auth.service import hash_password
 
 FOLDER = "TRUTHFOLDER"
 SECTION = "SEC2"
+FINANCE = "SEC7"
 BEFORE = "- CEO: Ada Example\n- CTO: Grace Example\n"
+MONEY = "- Runway: 12 months\n"
+NAMES = {SECTION: "02 Key People.md", FINANCE: "07 Financial.md"}
 SUGGESTION = {
     "section": "Key People",
     "current_text": "- CTO: Grace Example",
@@ -58,18 +61,25 @@ async def _asks(db: AsyncSession, intent_type: str) -> list[ApprovalIntent]:
 
 @pytest_asyncio.fixture
 async def truth(db_session: AsyncSession, monkeypatch, test_user) -> dict[str, str]:
-    """A hub whose administrator is conftest's test user, with one truth section."""
-    files = {SECTION: BEFORE}
+    """A hub whose administrator is conftest's test user, with two truth sections."""
+    files = {SECTION: BEFORE, FINANCE: MONEY}
     db_session.add(SystemSetting(key=cc.KEY_DRIVE_FILE_ID, value=FOLDER))
-    db_session.add(SystemSetting(key=cc.KEY_SECTIONS, value=[{"name": "02 Key People.md", "file_id": SECTION, "chars": len(BEFORE)}]))
-    db_session.add(SystemSetting(key=cc.KEY_MD, value="## Key People\n" + BEFORE.strip()))
+    db_session.add(
+        SystemSetting(
+            key=cc.KEY_SECTIONS,
+            value=[{"name": name, "file_id": file_id, "chars": len(files[file_id])} for file_id, name in NAMES.items()],
+        )
+    )
+    db_session.add(
+        SystemSetting(key=cc.KEY_MD, value=f"## Key People\n{BEFORE.strip()}\n\n## Financial\n{MONEY.strip()}")
+    )
     await db_session.flush()
     monkeypatch.setattr(settings, "hub_mode", True)
     monkeypatch.setattr(settings, "admin_email", "test@pmi.local")
     skill_store._forget_index()
 
     async def meta(file_id: str) -> dict:
-        return {"mimeType": "text/markdown", "name": "02 Key People.md", "parents": [FOLDER], "url": ""}
+        return {"mimeType": "text/markdown", "name": NAMES[file_id], "parents": [FOLDER], "url": ""}
 
     def update(file_id: str, data: bytes, mime_type=None) -> dict:
         files[file_id] = data.decode("utf-8")
@@ -167,3 +177,112 @@ async def test_approving_changes_nothing_when_the_file_has_moved_on(
     assert result["status"] == "error" and "no longer in" in result["detail"]
     assert truth[SECTION] == "- CEO: Ada Example\n- CTO: Someone Else\n"
     assert await _asks(db_session, cc.TRUTH_REVIEW_INTENT) == []
+
+# ── Audit ────────────────────────────────────────────────────────────────────
+
+EMAIL = [{"source": "email", "ref": "msg-123", "quote": "Lin Example starts as CTO on 1 December."}]
+AUDIT = [
+    {"section": "Key People", "current_text": "- CTO: Grace Example", "proposed_text": "- CTO: Lin Example", "reason": "New CTO announced.", "evidence": EMAIL},
+    {"section": "Key People", "current_text": "- CEO: Ada Example", "proposed_text": "- CEO: Ada B. Example", "reason": "Signs with a middle initial.", "evidence": [{"source": "drive", "ref": "file-9", "quote": "Ada B. Example, CEO"}]},
+    {"section": "Marketing", "proposed_text": "- A new line", "reason": "No such section.", "evidence": EMAIL},
+    {"section": "Financial", "current_text": "- Runway: 12 months", "proposed_text": "- Runway: 18 months", "reason": "The SAFE closed.", "evidence": [{"source": "meeting", "ref": "Board, 2 December", "quote": "Runway is now 18 months."}]},
+    {"section": "Financial", "proposed_text": "- Valuation: 40M", "reason": "Reported in the press.", "evidence": [{"source": "web", "ref": "https://news.example/pmi", "quote": "valued at 40M"}]},
+]
+
+
+async def _audit(db: AsyncSession, user: User, changes=AUDIT) -> str:
+    ctx = tools.ToolContext(db, user.id, uuid.uuid4(), None)
+    return await tools.dispatch_tool(
+        ctx, "submit_truth_audit", {"changes": changes, "checked": ["Gmail", "meeting notes"], "summary": "Three entries are out of date."}
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_audit_reads_truth_file_by_file_and_stays_off_the_web(db_session, truth, test_user):
+    ctx = tools.ToolContext(db_session, test_user.id, uuid.uuid4(), None)
+
+    out = await tools.dispatch_tool(ctx, "audit_company_truth", {})
+
+    assert '===== SECTION "Key People" (file: 02 Key People.md) =====\n- CEO: Ada Example\n- CTO: Grace Example' in out
+    assert '===== SECTION "Financial" (file: 07 Financial.md) =====\n- Runway: 12 months' in out
+    assert "search_knowledge_base" in out and "submit_truth_audit ONCE" in out
+    refused = await tools.dispatch_tool(ctx, "search_web", {"query": "PMI CTO"})
+    assert refused.startswith("Refused:") and "not the web" in refused
+
+    one = await tools.dispatch_tool(tools.ToolContext(db_session, test_user.id, uuid.uuid4(), None), "audit_company_truth", {"section": "financial"})
+    assert "1 section(s)" in one and "Key People" not in one.split("AUDIT PROTOCOL")[0]
+
+    # Anyone else is told who can ask, and nothing starts.
+    theirs = tools.ToolContext(db_session, (await _colleague(db_session)).id, uuid.uuid4(), None)
+    assert "Only test@pmi.local can have company truth audited" in await tools.dispatch_tool(theirs, "audit_company_truth", {})
+    assert theirs.truth_audit is False
+    assert "Only test@pmi.local" in await _audit(db_session, await _colleague(db_session))
+    assert await _asks(db_session, svc.AUDIT_INTENT) == []
+
+
+@pytest.mark.asyncio
+async def test_the_administrator_ticks_corrects_and_approves_an_audit_list(
+    client, auth_headers, db_session, truth, test_user
+):
+    out = await _audit(db_session, test_user)
+
+    assert out.startswith("Audit list sent: 3 recommended changes, by file: Key People (2), Financial (1).")
+    # Numbered as the assistant listed them: the unknown section, and the web-only evidence.
+    assert "- change 3: Name the company-truth section" in out and "- change 5: An audit takes evidence" in out
+    (ask,) = await _asks(db_session, svc.AUDIT_INTENT)
+    key_people, financial = ask.intent_payload["files"]
+    assert (key_people["title"], len(key_people["items"])) == ("Key People", 2)
+    assert (financial["title"], len(financial["items"])) == ("Financial", 1)
+    cto, ceo = (item["proposal_id"] for item in key_people["items"])
+    runway = financial["items"][0]["proposal_id"]
+    assert truth == {SECTION: BEFORE, FINANCE: MONEY}
+
+    # A bare approve is refused: the list is approved with its ticks.
+    resp = await client.post(f"/approvals/{ask.id}/resolve", headers=auth_headers, json={"approved": True})
+    assert resp.status_code == 400 and "Tick the changes" in resp.json()["detail"]
+    await db_session.refresh(ask)
+    assert ask.status == "pending" and truth[SECTION] == BEFORE
+
+    resp = await client.post(
+        f"/approvals/{ask.id}/resolve",
+        headers=auth_headers,
+        json={
+            "approved": True,
+            "selections": [
+                {"proposal_id": cto, "selected": True, "text": "- CTO: Lin Example (interim)"},
+                {"proposal_id": ceo, "selected": False},
+                {"proposal_id": runway, "selected": True},
+            ],
+        },
+    )
+
+    result = resp.json()["execution_result"]
+    assert result["status"] == "executed" and result["detail"].startswith("2 changes made in 2 files.")
+    assert truth[SECTION] == "- CEO: Ada Example\n- CTO: Lin Example (interim)\n"
+    assert truth[FINANCE] == "- Runway: 18 months\n"
+    by_id = {str(p.id): p for p in (await db_session.execute(select(TruthProposal))).scalars()}
+    assert (by_id[cto].status, by_id[ceo].status, by_id[runway].status) == ("applied", "rejected", "applied")
+    assert by_id[cto].proposed_text == "- CTO: Lin Example (interim)"
+    assert "Suggested: - CTO: Lin Example" in by_id[cto].resolution_note
+    # One review per file changed, as for any other change to company truth.
+    reviews = await _asks(db_session, cc.TRUTH_REVIEW_INTENT)
+    assert sorted(r.intent_payload["file_name"] for r in reviews) == sorted(NAMES.values())
+
+    # The change left unticked was turned down, so the next audit does not list it again.
+    again = await _audit(db_session, test_user, [AUDIT[1]])
+    assert again.startswith("Nothing was sent") and "turned this change down" in again
+
+
+@pytest.mark.asyncio
+async def test_rejecting_an_audit_list_changes_nothing(client, auth_headers, db_session, truth, test_user):
+    await _audit(db_session, test_user)
+    (ask,) = await _asks(db_session, svc.AUDIT_INTENT)
+
+    resp = await client.post(
+        f"/approvals/{ask.id}/resolve", headers=auth_headers, json={"approved": False, "rejection_reason": "Not now."}
+    )
+
+    assert resp.json()["execution_result"]["detail"].startswith("3 left as they are")
+    assert truth == {SECTION: BEFORE, FINANCE: MONEY}
+    proposals = (await db_session.execute(select(TruthProposal))).scalars().all()
+    assert {(p.status, p.resolution_note) for p in proposals} == {("rejected", "Not now.")}

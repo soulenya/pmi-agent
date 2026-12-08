@@ -13,7 +13,7 @@ import {
   editApproval,
   type ApprovalSource,
 } from "@/api/chat";
-import type { ApprovalIntent } from "@/types/chat";
+import type { ApprovalIntent, AuditSelection } from "@/types/chat";
 import {
   ShieldCheck,
   ShieldX,
@@ -28,6 +28,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { HubBadge } from "@/components/HubBadge";
 import { ScopeBadge } from "@/components/skills/ScopeBadge";
+import { TruthAuditList, auditFiles, auditSelections, initialChoices } from "@/components/approvals/TruthAuditList";
 import { useHubRemote } from "@/hooks/useAllWork";
 import { pushApprovalOutcomeToast } from "@/stores/toastStore";
 
@@ -127,17 +128,18 @@ export function usePendingApprovals(params?: {
 export function useResolveApproval() {
   const queryClient = useQueryClient();
   const mutation = useMutation({
-    mutationFn: ({ id, approved, reason, correctedText, checklist, source }: {
+    mutationFn: ({ id, approved, reason, correctedText, checklist, source, selections }: {
       id: string;
       approved: boolean;
       reason?: string;
       correctedText?: string;
       checklist?: Record<string, boolean>;
       source?: ApprovalSource;
+      selections?: AuditSelection[];
     }) =>
       resolveApproval(
         id,
-        { approved, rejection_reason: reason, corrected_text: correctedText, checklist },
+        { approved, rejection_reason: reason, corrected_text: correctedText, checklist, selections },
         source ?? "local",
       ),
     onSuccess: (result, { approved, source }) => {
@@ -173,7 +175,8 @@ export function useResolveApproval() {
     correctedText?: string,
     checklist?: Record<string, boolean>,
     source?: ApprovalSource,
-  ) => mutation.mutateAsync({ id, approved, reason, correctedText, checklist, source });
+    selections?: AuditSelection[],
+  ) => mutation.mutateAsync({ id, approved, reason, correctedText, checklist, source, selections });
 }
 
 /** The owner's review of an edit Gerry made to a company-truth file. */
@@ -182,13 +185,21 @@ export const TRUTH_REVIEW = "truth_edit_review";
 export const SKILL_CHANGE = "skill_change";
 /** A change to a company-truth file that Gerry suggests because something contradicts it. */
 export const TRUTH_PROPOSAL = "truth_proposal";
+/** Everything an audit of company truth recommends, to be ticked, corrected and approved. */
+export const TRUTH_AUDIT = "truth_audit";
 
 /**
  * Decided on the card only, where what is being decided can be read (and, for
- * a regulatory skill, its checklist signed): no one-tap buttons elsewhere.
+ * a regulatory skill, its checklist signed; for an audit, its changes ticked):
+ * no one-tap buttons elsewhere.
  */
 export function decidedOnCardOnly(intentType: string): boolean {
-  return intentType === TRUTH_REVIEW || intentType === SKILL_CHANGE || intentType === TRUTH_PROPOSAL;
+  return (
+    intentType === TRUTH_REVIEW ||
+    intentType === SKILL_CHANGE ||
+    intentType === TRUTH_PROPOSAL ||
+    intentType === TRUTH_AUDIT
+  );
 }
 
 /** What kind of decision this is, for the small heading above the title. */
@@ -197,6 +208,7 @@ export function approvalTypeLabel(intentType: string): string {
   if (intentType === TRUTH_REVIEW) return "Company truth edited";
   if (intentType === SKILL_CHANGE) return "Skill for review";
   if (intentType === TRUTH_PROPOSAL) return "Company truth: suggested change";
+  if (intentType === TRUTH_AUDIT) return "Company truth audit";
   return intentType.replace(/_/g, " ");
 }
 
@@ -214,6 +226,9 @@ export function approvalActionLabels(intentType: string): { approve: string; app
   if (intentType === TRUTH_PROPOSAL) {
     return { approve: "Change company truth", approving: "Changing…", reject: "Leave it as it is" };
   }
+  if (intentType === TRUTH_AUDIT) {
+    return { approve: "Make the ticked changes", approving: "Changing…", reject: "Make no changes" };
+  }
   return { approve: "Approve", approving: "Approving…", reject: "Reject" };
 }
 
@@ -225,6 +240,7 @@ function rejectPlaceholder(intentType: string): string {
     return "Why should Gerry not use this? He reads your reason before he tries again.";
   }
   if (intentType === TRUTH_PROPOSAL) return "Why is company truth right as it is?";
+  if (intentType === TRUTH_AUDIT) return "Why none of these? (optional) None of them will be suggested again.";
   return "Reason for rejection (optional)";
 }
 
@@ -617,6 +633,7 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
     reason?: string,
     correctedText?: string,
     checklist?: Record<string, boolean>,
+    selections?: AuditSelection[],
   ) => Promise<ApprovalIntent>;
   /** Tighter paddings/body clamp for drawer + inline placements. */
   compact?: boolean;
@@ -631,6 +648,17 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
   const isEmail = intent.intent_type === "send_email" || intent.intent_type === "send_message";
   const isTruthReview = intent.intent_type === TRUTH_REVIEW;
   const isSkill = intent.intent_type === SKILL_CHANGE;
+  // An audit list: which changes are ticked, and the wording in each box.
+  const isAudit = intent.intent_type === TRUTH_AUDIT;
+  const audit = useMemo(() => (isAudit ? auditFiles(intent.intent_payload) : []), [isAudit, intent.intent_payload]);
+  const [auditChoices, setAuditChoices] = useState(() => initialChoices(audit));
+  const auditTicked = audit.reduce(
+    (n, f) => n + f.items.filter((i) => auditChoices[i.proposal_id]?.selected).length,
+    0,
+  );
+  const auditBlank = audit.some((f) =>
+    f.items.some((i) => auditChoices[i.proposal_id]?.selected && !auditChoices[i.proposal_id].text.trim()),
+  );
   // A regulatory skill comes with the checklist its reviewer signs.
   const checklist = isSkill ? reviewChecklist(intent.intent_payload) : [];
   const [ticked, setTicked] = useState<Record<string, boolean>>({});
@@ -682,7 +710,13 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
     setResolving(true);
     setResolveError(null);
     try {
-      const result = await onResolve(approved, reason, correctedText, signedChecklist);
+      const result = await onResolve(
+        approved,
+        reason,
+        correctedText,
+        signedChecklist,
+        isAudit && approved ? auditSelections(audit, auditChoices) : undefined,
+      );
       if (result.execution_result) {
         setExecutionResult(result.execution_result);
       }
@@ -776,6 +810,14 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
             </button>
           </div>
         </div>
+      ) : isAudit ? (
+        <TruthAuditList
+          payload={intent.intent_payload}
+          files={audit}
+          choices={auditChoices}
+          onChange={setAuditChoices}
+          disabled={resolving || intent.status !== "pending" || executionResult !== null}
+        />
       ) : (
         Object.keys(intent.intent_payload).length > 0 && (
           <PayloadPreview intentType={intent.intent_type} payload={intent.intent_payload} />
@@ -909,13 +951,25 @@ export function ApprovalCard({ intent, onResolve, compact = false }: {
           ) : (
             <div className="flex gap-2">
               <button
-                disabled={resolving || !checklistComplete}
-                title={checklistComplete ? undefined : "Confirm every item of the review checklist first."}
+                disabled={resolving || !checklistComplete || (isAudit && (auditTicked === 0 || auditBlank))}
+                title={
+                  !checklistComplete
+                    ? "Confirm every item of the review checklist first."
+                    : isAudit && auditTicked === 0
+                      ? "Tick the changes to make first."
+                      : isAudit && auditBlank
+                        ? "A ticked change has no wording. Fill it in or untick it."
+                        : undefined
+                }
                 onClick={() => handleResolve(true)}
                 className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
               >
                 <ShieldCheck className="h-4 w-4" />
-                {resolving ? labels.approving : labels.approve}
+                {resolving
+                  ? labels.approving
+                  : isAudit && auditTicked > 0
+                    ? `Make ${auditTicked} ticked change${auditTicked === 1 ? "" : "s"}`
+                    : labels.approve}
               </button>
               {isEmail && !editing && (
                 <button

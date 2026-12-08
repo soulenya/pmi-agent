@@ -63,6 +63,8 @@ class ToolContext:
     active_skill: dict[str, Any] | None = None
     tool_calls: int = 0
     skill_touched: bool = False
+    # Set by audit_company_truth: for the rest of the turn the web is not consulted.
+    truth_audit: bool = False
 
 
 # ── Tool schema definitions (sent to Ollama) ──────────────────────────────────
@@ -3760,8 +3762,11 @@ async def execute_request_approval(ctx: ToolContext, args: dict[str, Any]) -> st
         )
     if intent_type == skill_store.SKILL_INTENT:
         return "Error: a skill is put up for approval by save_skill, not by request_approval."
-    if intent_type == "truth_proposal":
-        return "Error: suggest a change to company truth with propose_truth_change."
+    if intent_type in ("truth_proposal", "truth_audit"):
+        return (
+            "Error: suggest a change to company truth with propose_truth_change, or send an "
+            "audit's list with submit_truth_audit."
+        )
 
     expires_at = datetime.now(timezone.utc) + timedelta(hours=expires_hours)
 
@@ -8889,6 +8894,8 @@ async def dispatch_tool(ctx: ToolContext, name: str, args: dict[str, Any]) -> st
     refusal = _outside_loaded_skill(ctx, name)
     if refusal:
         return refusal
+    if getattr(ctx, "truth_audit", False) and name in _truth_tools.WEB_TOOLS:
+        return _truth_tools.WEB_REFUSAL
     primary = _PRIMARY_ARG.get(name)
     if primary and primary not in args and isinstance(args.get("input"), str):
         args = {**args, primary: args["input"]}
@@ -8931,6 +8938,7 @@ _ARTIFACT_SPECS: dict[str, tuple[str, str, str]] = {
     "create_task": ("Task created", "/tasks", "View the task"),
     "request_approval": ("Approval request submitted", "/approvals", "Review the approval"),
     "edit_drive_file": ("waiting for the user's review", "/approvals", "Review the change"),
+    "submit_truth_audit": ("Audit list sent", "/approvals", "Review the audit list"),
     "propose_odoo_write": ("queued for approval", "/approvals", "Review the approval"),
     "propose_erp_write": ("queued for approval", "/approvals", "Review the approval"),
     "create_workroom": ("created", "/workrooms", "Open the workroom"),

@@ -325,6 +325,18 @@ Company truth is the authority on company facts. If Gerry reads something that c
 
 Nothing changes unless the administrator approves it. Approving writes that one change to the file in Drive and then asks them to keep or undo the result. A suggestion they turn down is remembered and not raised again.
 
+#### Auditing company truth
+
+The administrator can ask Gerry to check all of it: **"audit the company truth"**, or one section: **"audit the Key People section of company truth"**. Nobody else can start an audit.
+
+- Gerry reads each truth file as it is in Drive now and checks every entry against the company's own records: the Knowledge Base, Gmail, Drive, meeting notes, the company brain, the ERP and the calendar. She does not use the web for an audit, and evidence from the web is not accepted.
+- She then sends one list to **Waiting for you → Approvals**, titled **Company truth audit**, and tells you in the chat what agreed, what she could not check, and any questions.
+- The list is grouped by truth file. Each recommended change shows what the entry says now, a text box with what it would change to, the reason, and the evidence. **Tick the changes you want.** If a wording is not quite right, **correct it in its box**; that is what gets written.
+- **Make the ticked changes** writes only those, with the wording in their boxes. Each file that changed then comes back as a **Company truth edited** card for you to keep or undo.
+- Changes you leave unticked are turned down and are not suggested again. **Make no changes** turns the whole list down.
+
+A long audit can take more than one message. If Gerry stops part-way, tell her to continue, or audit one section at a time.
+
 ### What Little Gerry can do automatically
 
 When Google is connected, Little Gerry calls the appropriate tool immediately — she doesn't just describe what she's about to do:

@@ -536,8 +536,8 @@ export function WaitingForYou({ tab, onTabChange, limit, onNavigate, className }
                 key={intent.id}
                 intent={intent}
                 compact
-                onResolve={(approved, reason, corrected, checklist) =>
-                  resolve(intent.id, approved, reason, corrected, checklist, intent.source)
+                onResolve={(approved, reason, corrected, checklist, selections) =>
+                  resolve(intent.id, approved, reason, corrected, checklist, intent.source, selections)
                 }
               />
             ))}

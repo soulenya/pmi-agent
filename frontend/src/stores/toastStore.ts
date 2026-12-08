@@ -76,7 +76,7 @@ export function pushApprovalOutcomeToast(
     else push("info", detail || `${skill} was rejected and will not be used.`);
     return;
   }
-  if (result.intent_type === "truth_proposal") {
+  if (result.intent_type === "truth_proposal" || result.intent_type === "truth_audit") {
     const detail = String(exec?.detail ?? "");
     if (exec?.status === "error") push("error", detail || "Company truth could not be changed.", 12000);
     else if (approved) push("success", detail || "Company truth changed.");

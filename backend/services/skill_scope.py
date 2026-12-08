@@ -41,6 +41,8 @@ _ROUTINE_TOOLS = frozenset(
         "view_skill",
         "save_skill",
         "propose_truth_change",
+        "audit_company_truth",
+        "submit_truth_audit",
     }
 )
 

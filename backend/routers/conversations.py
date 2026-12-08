@@ -890,6 +890,17 @@ async def resolve_approval(
             )
         except skill_store.SkillError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if intent.intent_type == "truth_audit":
+        # Before anything is recorded: an audit list is approved with its
+        # ticked changes, never by a bare "approve".
+        from services import truth_proposals
+
+        try:
+            truth_proposals.check_audit_decision(
+                intent, current_user, approved=body.approved, selections=body.selections
+            )
+        except truth_proposals.ProposalError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     intent = await repo.resolve(
         intent,
         approved=body.approved,
@@ -936,6 +947,19 @@ async def resolve_approval(
 
         execution_result = await truth_proposals.decide(
             db, intent, current_user, approved=body.approved, note=body.rejection_reason or ""
+        )
+    elif intent.intent_type == "truth_audit":
+        # The ticked changes are written, one write and one review per file;
+        # the rest of the list is turned down and not raised again.
+        from services import truth_proposals
+
+        execution_result = await truth_proposals.decide_audit(
+            db,
+            intent,
+            current_user,
+            approved=body.approved,
+            selections=body.selections,
+            note=body.rejection_reason or "",
         )
     elif body.approved:
         execution_result = await _execute_approved_action(intent, db, current_user, audit)

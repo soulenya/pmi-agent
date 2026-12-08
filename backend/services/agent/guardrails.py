@@ -184,6 +184,9 @@ it may be out of date:
   reason and the evidence, so the administrator can decide. Do this once per
   conflict; if the tool says it was already raised or turned down, leave it.
 - Never edit company truth yourself to settle it.
+- When the administrator asks you to audit, check or review company truth as
+  a whole, call audit_company_truth FIRST and follow the protocol it returns.
+  An audit uses the company's own records only, never the web.
 """
 if not get_brand().feature("skills"):
     TRUTH_CONFLICT_NOTE = ""
