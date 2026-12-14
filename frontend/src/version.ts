@@ -3,8 +3,8 @@
  * Increment BUILD_NUMBER and add an entry to CHANGELOG with every improvement.
  */
 
-export const BUILD_NUMBER = 332;
-export const BUILD_DATE = "2026-12-08";
+export const BUILD_NUMBER = 333;
+export const BUILD_DATE = "2026-12-14";
 
 export interface ChangelogEntry {
   build: number;
@@ -14,6 +14,17 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    build: 333,
+    date: "2026-12-14",
+    title: "The chat tells you whether Gerry is working",
+    changes: [
+      "Fixed: the first message of a new conversation showed \"No reply arrived, resend\" straight away, while Gerry was already working on it. It now shows Thinking with a clock, and each step as it happens.",
+      "Pressing Resend at that point sent the message a second time, so Gerry did the job twice. Resend is no longer offered while Gerry is working, in the chat page or the side panel.",
+      "Resend now means what it says: the app has checked, and Gerry is not working on your message. It appears within a few seconds of a message really being lost, instead of after 45 seconds.",
+      "The side panel shows Thinking while Gerry works with nothing yet to show, such as when writing a long document.",
+    ],
+  },
   {
     build: 332,
     date: "2026-12-08",

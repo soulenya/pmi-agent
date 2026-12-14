@@ -4,6 +4,54 @@
 
 ## Changelog
 
+### v5.44.1 · build 333 — 2026-12-14
+**The chat tells you whether Gerry is working or the message was lost**
+
+Starting a conversation on the Gerry page showed "No reply arrived —
+resend" under the first message as soon as it was sent, with Gerry already
+working. Pressing it sent the message again.
+
+- **Fixed: the first message of a new conversation never switched the
+  working card on** (`ChatPage.tsx`). That message is held until the new
+  conversation's socket opens and then sent by a separate effect, which set
+  no busy state; every later message went through `handleSend`, which did.
+  With no busy state the page fell through to "No reply arrived" and showed
+  none of the tool steps either.
+- **Fixed: Resend during a running turn did the work twice.** The socket
+  loop does not read while it forwards a turn, so the second copy waited
+  and ran as soon as the first finished: a second answer, and a second go
+  at whatever the turn did.
+- **The server now says whether a turn is running.**
+  `GET /conversations/{id}/turn` returns `{running}` from
+  `stream_runner.is_running`, true from the moment the message arrives on
+  the socket (`mark_starting`, so the seconds a shared project's chat
+  spends reading the hub count) until the detached run ends.
+- **Both chat surfaces ask it** (`hooks/useTurnStatus.ts`) while a message
+  has no reply. Running: the working card (page) or "Thinking…" (side
+  panel). Not running, five seconds after the message was sent: the
+  conversation is read again, in case the answer was saved and its last
+  frame missed, and Resend is offered if it is still unanswered. Resend
+  asks once more before it sends.
+- **Side panel** (`ConversationPane.tsx`): "No reply? Resend" was on a
+  45-second timer that only a *running* tool held off, so it appeared
+  whenever Gerry thought for 45 seconds between steps, for example while
+  writing a long document. It now follows the server, shows "Thinking…"
+  while a turn runs with nothing to show, and hides Stop when nothing is
+  running.
+- "Stuck? Resend message" on the working card is offered only when the
+  server cannot be asked. When the server cannot be reached at all, both
+  surfaces fall back to the old rules.
+- Not changed: a turn the server is running but which has itself hung is
+  still shown as working; Stop is the way out. Two sockets on one
+  conversation (page and side panel, or two devices) can still each start
+  a turn.
+
+No migration. Backend suite 428 passed, 2 skipped; `tsc` and the
+production build pass. The page and the side panel were driven in a
+headless browser against a stubbed server, on the released code and on
+this one: a slow turn, an impatient Resend, and a lost turn. Not run in
+the installed app or with a real model.
+
 ### v5.44.0 · build 332 — 2026-12-08
 **Learned skills, company-truth suggestions and audit, and who may change company truth**
 
