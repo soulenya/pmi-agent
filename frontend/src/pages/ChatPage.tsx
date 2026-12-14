@@ -17,6 +17,7 @@ import { useFileDrop } from "@/hooks/useFileDrop";
 import { uploadAttachment } from "@/api/attachments";
 import {
   createConversation,
+  getTurnStatus,
   listConversations,
   listMessagePage,
   stopTurn,
@@ -32,6 +33,7 @@ import { grantDriveEdit } from "@/api/google";
 import { useVoiceMode } from "@/hooks/useVoiceMode";
 import { VoiceBanner } from "@/components/chat/VoiceBanner";
 import { useHubRemote } from "@/hooks/useAllWork";
+import { TURN_SETTLE_MS, useTurnStatus } from "@/hooks/useTurnStatus";
 import { useIsPhone } from "@/hooks/useViewport";
 import { useAuthStore } from "@/stores/authStore";
 import { useChatSidebarStore } from "@/stores/chatSidebarStore";
@@ -358,6 +360,19 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
   const messages = messagePage?.messages ?? [];
   const hasOlder = messagePage?.hasMore ?? false;
 
+  // The message a reply is awaited for, if any, and whether the server is
+  // working on it. "No reply yet" is otherwise the same on screen whether
+  // Gerry is still going or the turn was lost.
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const awaiting = lastMessage?.role === "user" && !streamingContent ? lastMessage : null;
+  const awaitingId = awaiting?.id ?? null;
+  const turn = useTurnStatus(conversationId, awaitingId);
+  const serverWorking = awaiting !== null && turn.running === true;
+  const working = busySince !== null || serverWorking;
+  const awaitedAt = awaiting ? Date.parse(awaiting.created_at) : NaN;
+  const workingSince =
+    busySince ?? (serverWorking ? (Number.isFinite(awaitedAt) ? awaitedAt : turn.checkedAt) : null);
+
   const appendMessage = useCallback(
     (msg: Message) => {
       queryClient.setQueryData<MessagePage>(["messages", source, conversationId], (prev) => ({
@@ -393,16 +408,35 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
 
   // Tick the elapsed clock while a turn is in flight.
   useEffect(() => {
-    if (!busySince) {
+    if (!workingSince) {
       setElapsedSec(0);
       return;
     }
-    const t = window.setInterval(
-      () => setElapsedSec(Math.floor((Date.now() - busySince) / 1000)),
-      1_000,
-    );
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - workingSince) / 1000)));
+    tick();
+    const t = window.setInterval(tick, 1_000);
     return () => window.clearInterval(t);
-  }, [busySince]);
+  }, [workingSince]);
+
+  // The page says a turn is in flight and the server says nothing is running:
+  // either the answer was saved and its last frame never arrived, or the turn
+  // was lost. Read the conversation again; whichever it is then shows.
+  useEffect(() => {
+    if (!busySince || !awaitingId || turn.running !== false) return;
+    // A message just sent may not have reached the server yet.
+    if (Date.now() - busySince < TURN_SETTLE_MS) return;
+    let cancelled = false;
+    void queryClient
+      .refetchQueries({ queryKey: ["messages", source, conversationId] })
+      .finally(() => {
+        if (cancelled) return;
+        setBusySince((prev) => (prev === busySince ? null : prev));
+        setToolActivities([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [busySince, awaitingId, turn.running, turn.checkedAt, queryClient, source, conversationId]);
 
   // If the answer was persisted while we were disconnected, clear the busy
   // state as soon as it shows up in the reloaded history.
@@ -663,6 +697,9 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
     const msg = pendingMessage;
     setPendingMessage(null);
     wsRef.current.send(JSON.stringify({ type: 'human', content: msg, voice: voiceModeRef.current, phone }));
+    // The first message of a new conversation comes this way. Without this the
+    // page showed "No reply arrived" the moment it was sent, with Gerry working.
+    setBusySince(Date.now());
     appendMessage({
       id: crypto.randomUUID(),
       conversation_id: conversationId,
@@ -728,9 +765,21 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
   // ── Resend — recover a hung turn ─────────────────────────────────────
   // Re-sends the most recent user message: clears any stuck busy state, forces
   // a WebSocket reconnect when the socket is dead, and fires the text again.
-  const resendLast = useCallback(() => {
+  // Never while a turn is running: the server would take the copy up when that
+  // turn ends and do the work twice.
+  const resendLast = useCallback(async () => {
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
     if (!lastUser?.content) return;
+    if (conversationId) {
+      try {
+        if ((await getTurnStatus(conversationId)).running) {
+          setBusySince((prev) => prev ?? Date.now());
+          return;
+        }
+      } catch {
+        /* the server cannot be asked: send, as before */
+      }
+    }
     setBusySince(null);
     setToolActivities([]);
     setStreamingContent(null);
@@ -741,7 +790,7 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
       setPendingMessage(lastUser.content);
       setWsRetry((n) => n + 1);
     }
-  }, [messages, handleSend, setPendingMessage]);
+  }, [messages, handleSend, setPendingMessage, conversationId]);
 
   // ── Stop ────────────────────────────────────────────────────────────────
   // The server finishes cleanly and saves whatever Gerry produced, so the busy
@@ -995,7 +1044,7 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
 
           {/* Live working indicator — always visible from send until done, with
               elapsed time, so a long run never looks hung or stopped. */}
-          {busySince && !streamingContent && (
+          {working && !streamingContent && (
             <div className="flex flex-row gap-3">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground">
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -1042,7 +1091,9 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
                     <Square className="h-3 w-3" />
                     {stopping ? "Stopping…" : "Stop"}
                   </button>
-                  {(elapsedSec >= 90 || !wsConnected) && (
+                  {/* Only when the server cannot say a turn is running: resending
+                      during one queues the same message behind it. */}
+                  {(elapsedSec >= 90 || !wsConnected) && turn.running !== true && (
                     <button
                       onClick={resendLast}
                       className="flex w-fit items-center gap-1.5 rounded-md border px-2 py-1 text-xs hover:bg-accent"
@@ -1058,12 +1109,13 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
           )}
 
           {/* No reply arrived — the turn died without an answer (crash, missed
-              frame, restart). Offer a one-click resend of the last message. */}
-          {!busySince &&
-            !streamingContent &&
+              frame, restart). Offer a one-click resend of the last message.
+              Only once the server has said nothing is running (or cannot be
+              asked): a turn still in flight shows the working card instead. */}
+          {!working &&
             !messagesLoading &&
-            messages.length > 0 &&
-            messages[messages.length - 1].role === "user" && (
+            awaiting !== null &&
+            (turn.running === false || turn.unreachable) && (
               <div className="ml-11">
                 <button
                   onClick={resendLast}

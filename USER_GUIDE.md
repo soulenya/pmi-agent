@@ -353,6 +353,12 @@ A job with a lot of reading, such as going through dozens of emails or several l
 
 Two limits remain. Gerry has a set number of steps in one answer, and what she reads in one answer is not carried into the next. When she runs out of steps she now ends by saying what is done and what remains, so **"carry on"** picks up from there.
 
+### Is Gerry still working, or did the message get lost?
+
+From the moment you send a message until the answer starts, the chat shows what Gerry is doing: **Thinking…** with a running clock, then each step as she takes it ("Searching Gmail…"). That card means she is working, however long it has been; **Stop** ends the job and keeps what she has done.
+
+**No reply arrived — resend** (in the side panel, **No reply? Resend**) appears only when the app has checked and Gerry is not working on your message: it was lost, for example because the app restarted mid-answer. Press it to send the message again. It is not offered while she is working, because sending the same message twice makes her do the job twice.
+
 ### What Little Gerry can do automatically
 
 When Google is connected, Little Gerry calls the appropriate tool immediately — she doesn't just describe what she's about to do:

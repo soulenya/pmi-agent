@@ -1026,7 +1026,13 @@ def create_app() -> FastAPI:
                 await websocket.close()
                 return
 
-            from services.agent.stream_runner import attach, detach, spawn_agent_run
+            from services.agent.stream_runner import (
+                attach,
+                clear_starting,
+                detach,
+                mark_starting,
+                spawn_agent_run,
+            )
 
             async def _forward(q: "asyncio.Queue[str | None]") -> None:
                 while True:
@@ -1061,26 +1067,33 @@ def create_app() -> FastAPI:
                     if incoming.type != "human" or not incoming.content.strip():
                         continue
 
-                    # A shared project's chat is a local copy of a hub one. Read
-                    # what colleagues have added before answering, so the turn is
-                    # not built on a stale record. (Refresh first: this socket may
-                    # have been open since before the conversation went up.)
-                    if not settings.hub_mode:
-                        await db.refresh(conv, ["hub_mirror"])
-                    if conv.hub_mirror:
-                        from services.hub import conv_sync
+                    # From here the turn is on its way: the screen asks whether
+                    # one is running before it offers Resend.
+                    mark_starting(conv_uuid)
+                    try:
+                        # A shared project's chat is a local copy of a hub one. Read
+                        # what colleagues have added before answering, so the turn is
+                        # not built on a stale record. (Refresh first: this socket may
+                        # have been open since before the conversation went up.)
+                        if not settings.hub_mode:
+                            await db.refresh(conv, ["hub_mirror"])
+                        if conv.hub_mirror:
+                            from services.hub import conv_sync
 
-                        await conv_sync.pull(db, user.id, conv_uuid)
-                        await db.commit()
+                            await conv_sync.pull(db, user.id, conv_uuid)
+                            await db.commit()
 
-                    # Feature flag: llm.use_langgraph = "true" enables v2 supervisor.
-                    # Conversations pinned to the House Manager (voice sessions)
-                    # always use the v2 path, since that agent only exists there.
-                    from routers.settings import _get_setting as _gs
-                    _use_lg = str(await _gs(db, "llm.use_langgraph") or "false").lower() == "true"
-                    _conv_agent = getattr(conv.agent_type, "value", conv.agent_type)
-                    if _conv_agent == "house_manager":
-                        _use_lg = True
+                        # Feature flag: llm.use_langgraph = "true" enables v2 supervisor.
+                        # Conversations pinned to the House Manager (voice sessions)
+                        # always use the v2 path, since that agent only exists there.
+                        from routers.settings import _get_setting as _gs
+                        _use_lg = str(await _gs(db, "llm.use_langgraph") or "false").lower() == "true"
+                        _conv_agent = getattr(conv.agent_type, "value", conv.agent_type)
+                        if _conv_agent == "house_manager":
+                            _use_lg = True
+                    except BaseException:
+                        clear_starting(conv_uuid)
+                        raise
 
                     # Run the agent in a DETACHED background task with its own DB
                     # session, forwarding frames via a queue. If the client

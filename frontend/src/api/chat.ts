@@ -73,6 +73,12 @@ export async function stopTurn(
   return resp.data;
 }
 
+/** Whether Gerry is working on this conversation right now, as the server sees it. */
+export async function getTurnStatus(conversationId: string): Promise<{ running: boolean }> {
+  const resp = await apiClient.get<{ running: boolean }>(`/conversations/${conversationId}/turn`);
+  return resp.data;
+}
+
 // ── Approvals ─────────────────────────────────────────────────────────────────
 
 export async function listPendingApprovals(params?: {

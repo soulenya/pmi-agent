@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AudioLines, Loader2, RotateCcw, Send, Square, Wrench } from "lucide-react";
 
-import { listMessages, stopTurn } from "@/api/chat";
+import { getTurnStatus, listMessages, stopTurn } from "@/api/chat";
 import { grantDriveEdit } from "@/api/google";
 import { syncHubConversation } from "@/api/hub";
 import { getSettings } from "@/api/settings";
@@ -22,6 +22,7 @@ import ConfirmDriveEditModal, { type DriveEditRequest } from "@/components/Confi
 import { ModelSwitcher } from "@/components/ModelSwitcher";
 import { useHubRemote } from "@/hooks/useAllWork";
 import { useResizableTextarea } from "@/hooks/useResizableTextarea";
+import { TURN_SETTLE_MS, useTurnStatus } from "@/hooks/useTurnStatus";
 import { useVoiceMode } from "@/hooks/useVoiceMode";
 import { modLabel } from "@/lib/platform";
 import { cn } from "@/lib/utils";
@@ -253,24 +254,50 @@ export function ConversationPane({
     }
   }, [conversationId]);
 
+  // The message a reply is awaited for, if any, and whether the server is
+  // working on it. Gerry can go a minute or more with nothing to show (writing
+  // a long document, say), which on screen is the same as a turn that was lost.
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const awaiting = lastMessage?.role === "user" && streamingContent === null ? lastMessage : null;
+  const awaitingId = awaiting?.id ?? null;
+  const awaitingSince = awaiting?.created_at ?? null;
+  const turn = useTurnStatus(conversationId, awaitingId);
+  const reloadRef = useRef<(convId: string) => Promise<void>>(() => Promise.resolve());
+
   useEffect(() => {
-    const waiting =
-      messages.length > 0 &&
-      messages[messages.length - 1].role === "user" &&
-      streamingContent === null;
-    // A tool still running on a live socket (a long vision read, a Drive scan)
-    // is not a lost turn; offering Resend there starts the same work twice.
-    // Neither is a turn we re-attached to after coming back.
-    const working =
-      resumedAt !== null ||
-      (wsReadyConvId === conversationId && toolActivities.some((a) => a.status === "running"));
-    if (!waiting || working) {
+    if (!awaitingId || !conversationId) {
       setTurnStuck(false);
       return;
     }
+    // A tool still running on a live socket (a long vision read, a Drive scan)
+    // is not a lost turn; offering Resend there starts the same work twice.
+    // Neither is a turn we re-attached to after coming back, nor one the
+    // server says is running.
+    const working =
+      resumedAt !== null ||
+      turn.running === true ||
+      (wsReadyConvId === conversationId && toolActivities.some((a) => a.status === "running"));
+    if (working) {
+      setTurnStuck(false);
+      return;
+    }
+    if (turn.running === false) {
+      // Nothing is running. Unless the message is still on its way, the turn
+      // was lost, or its answer was saved and the last frame never arrived:
+      // read the conversation again, and offer Resend if it is still unanswered.
+      const age = awaitingSince ? Date.now() - Date.parse(awaitingSince) : NaN;
+      const wait = Number.isFinite(age) ? Math.max(0, TURN_SETTLE_MS - age) : 0;
+      const t = window.setTimeout(() => {
+        void reloadRef.current(conversationId).then(() => setTurnStuck(true));
+      }, wait);
+      return () => window.clearTimeout(t);
+    }
+    // Not answered yet: leave things as they are.
+    if (!turn.unreachable) return;
+    // The server cannot be asked, so there is only the clock to go by.
     const t = window.setTimeout(() => setTurnStuck(true), 45_000);
     return () => window.clearTimeout(t);
-  }, [messages, streamingContent, toolActivities, wsReadyConvId, conversationId, resumedAt]);
+  }, [awaitingId, awaitingSince, turn.running, turn.unreachable, toolActivities, wsReadyConvId, conversationId, resumedAt]);
 
   const sidebarHeight = useChatInputSizeStore((s) => s.sidebarHeight);
   const setSidebarHeight = useChatInputSizeStore((s) => s.setSidebarHeight);
@@ -378,6 +405,7 @@ export function ConversationPane({
         .catch(() => {}),
     [],
   );
+  reloadRef.current = loadMessages;
 
   useEffect(() => {
     if (!conversationId || !synced) return;
@@ -547,6 +575,7 @@ export function ConversationPane({
         },
       ]);
       ws.send(JSON.stringify({ type: "human", content: text, voice: voice.voiceModeRef.current }));
+      setTurnStuck(false);
       return true;
     },
     [conversationId, voice.voiceModeRef],
@@ -631,7 +660,14 @@ export function ConversationPane({
             Gerry kept working while you were away — catching up…
           </p>
         )}
-        {turnRunning && (
+        {awaiting !== null && turn.running === true && resumedAt === null && toolActivities.length === 0 && (
+          <p className="flex items-center gap-2 px-2 text-xs text-muted-foreground">
+            <Loader2 className="h-3 w-3 animate-spin text-primary" />
+            Thinking…
+          </p>
+        )}
+        {/* Not once the server has said nothing is running: there is nothing to stop. */}
+        {turnRunning && !(awaiting !== null && turn.running === false) && (
           <button
             onClick={handleStop}
             disabled={stopping}
@@ -647,9 +683,21 @@ export function ConversationPane({
           messages.length > 0 &&
           messages[messages.length - 1].role === "user" && (
             <button
-              onClick={() => {
+              onClick={async () => {
                 const last = [...messages].reverse().find((m) => m.role === "user");
                 if (!last?.content) return;
+                // Never during a running turn: the copy would be taken up when
+                // it ends and the work done twice.
+                if (conversationId) {
+                  try {
+                    if ((await getTurnStatus(conversationId)).running) {
+                      setTurnStuck(false);
+                      return;
+                    }
+                  } catch {
+                    /* the server cannot be asked: send, as before */
+                  }
+                }
                 setToolActivities([]);
                 setTurnStuck(false);
                 send(last.content);

@@ -55,6 +55,9 @@ class _Run:
 
 _live: dict[uuid.UUID, _Run] = {}
 
+# Conversations whose message has arrived but whose run has not registered yet.
+_starting: set[uuid.UUID] = set()
+
 RESUMED_FRAME = '{"type":"resumed"}'
 
 
@@ -87,8 +90,24 @@ def request_stop(conversation_id: uuid.UUID) -> bool:
     return True
 
 
+def mark_starting(conversation_id: uuid.UUID) -> None:
+    """A message has arrived and its turn is about to start.
+
+    Between the message arriving and the run registering itself there can be
+    seconds (a shared project's chat is read from the hub first). The screen
+    asks ``is_running`` whether to offer Resend; without this it would be told
+    "nothing is running" about a turn that is on its way.
+    """
+    _starting.add(conversation_id)
+
+
+def clear_starting(conversation_id: uuid.UUID) -> None:
+    _starting.discard(conversation_id)
+
+
 def is_running(conversation_id: uuid.UUID) -> bool:
-    return conversation_id in _stop_events
+    """Whether a turn is in flight, or about to be, for this conversation."""
+    return conversation_id in _stop_events or conversation_id in _starting
 
 
 async def _run_agent_to_queue(
@@ -107,6 +126,7 @@ async def _run_agent_to_queue(
     """
     stop = asyncio.Event()
     _stop_events[conversation_id] = stop
+    _starting.discard(conversation_id)
     run = _Run(queue)
     _live[conversation_id] = run
     try:
@@ -181,6 +201,8 @@ def spawn_agent_run(
     phone: bool = False,
 ) -> asyncio.Task:
     """Start a detached agent run and return its task (also tracked internally)."""
+    # The task body runs at the next await; until then the turn is "starting".
+    _starting.add(conversation_id)
     task = asyncio.create_task(
         _run_agent_to_queue(user_id, conversation_id, content, queue, use_langgraph, voice, phone)
     )
