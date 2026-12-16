@@ -34,12 +34,15 @@ const PMI_BRAND = {
   erp: { providers: ["odoo"], default: "odoo" },
 };
 
+let brandFileRead = false;
+
 function loadBrand() {
   // BRAND_FILE mirrors the backend's override, for building a test brand.
   const file = process.env.BRAND_FILE || path.resolve(__dirname, "../brand/brand.json");
   let raw: Record<string, unknown> = {};
   try {
     raw = JSON.parse(fs.readFileSync(file, "utf-8"));
+    brandFileRead = true;
   } catch {
     /* no brand file — PMI */
   }
@@ -55,6 +58,11 @@ function brandPlugin(): Plugin {
   return {
     name: "little-gerry-brand",
     config: (_cfg, env) => {
+      // A hub's web app built on the defaults has the wrong company's name and
+      // none of the features the brand switched on, and nothing says so.
+      if (env.mode === "hub" && env.command === "build" && !brandFileRead) {
+        throw new Error("The hub build needs brand/brand.json beside frontend/ (or BRAND_FILE). It was not found.");
+      }
       const define: Record<string, string> = { __BRAND__: JSON.stringify(brand) };
       // The hub build is same-origin; its websocket base is the brand's hub URL.
       if (env.mode === "hub" && brand.hub_url) {

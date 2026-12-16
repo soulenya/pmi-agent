@@ -7,6 +7,10 @@ FROM node:24-slim AS frontend
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
+# vite.config.ts reads ../brand/brand.json. Without it the web app is built
+# with the defaults, which have every opt-in feature off: the hub's pages for
+# Bank, QuickBooks, Skills and Pipeline were missing for that reason.
+COPY brand/ /brand/
 COPY frontend/ ./
 # Mode "hub" selects .env.hub — same-origin API, wss:// sockets.
 RUN npm run build -- --mode hub

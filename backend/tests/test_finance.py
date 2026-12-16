@@ -187,7 +187,8 @@ async def test_gerry_reports_test_data_as_test_data_and_tells_others_nothing(db_
     await db_session.flush()
     await svc.set_viewers(db_session, viewer, ["morgan@pmi.local"])
 
-    out = await execute_read_bank(_Ctx(db_session, viewer.id), {})  # nothing read yet: it reads the bank first
+    # The bank's sample lines are dated November 2026; the default window is the last 30 days.
+    out = await execute_read_bank(_Ctx(db_session, viewer.id), {"days": 3650})  # nothing read yet: it reads the bank first
     assert out.startswith("NOTE: this is U.S. Bank SANDBOX TEST DATA, not the company's real accounts.")
     assert "- Operating …1400 (DDA): available 50,000.00 USD, ledger 52,010.25 USD, as of 2026-11-19" in out
     assert "Total available: 58,000.00 USD." in out
