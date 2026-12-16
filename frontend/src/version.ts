@@ -3,8 +3,8 @@
  * Increment BUILD_NUMBER and add an entry to CHANGELOG with every improvement.
  */
 
-export const BUILD_NUMBER = 333;
-export const BUILD_DATE = "2026-12-14";
+export const BUILD_NUMBER = 334;
+export const BUILD_DATE = "2026-12-16";
 
 export interface ChangelogEntry {
   build: number;
@@ -14,6 +14,15 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    build: 334,
+    date: "2026-12-16",
+    title: "The hub's web app shows Bank, QuickBooks, Skills and Pipeline",
+    changes: [
+      "Fixed: in the hub's web app (the one you open in a browser) the Bank, QuickBooks, Skills and Pipeline pages were missing, and so was the Quality reviewer switch on the Users page. They were there in the desktop app all along.",
+      "Nothing changes in the desktop app.",
+    ],
+  },
   {
     build: 333,
     date: "2026-12-14",

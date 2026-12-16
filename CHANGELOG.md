@@ -4,6 +4,47 @@
 
 ## Changelog
 
+### v5.44.2 · build 334 — 2026-12-16
+**The hub's web app is built with the company's brand file**
+
+On the hub, Finance showed Budgets and Odoo only: no Bank, no QuickBooks.
+Skills and Pipeline were missing too, and `/quickbooks` went to Today.
+
+- **Fixed: the hub image built its web app without `brand/brand.json`**
+  (`backend/Dockerfile`). The frontend stage copied `frontend/` to
+  `/build` and nothing else, and `vite.config.ts` reads
+  `../brand/brand.json`, which was `/brand/brand.json` and not there. The
+  build fell back to its defaults without saying so. Those defaults have
+  the nine original features and none of the opt-in ones (`pipeline`,
+  `finance`, `skills`, `setup_guide`), so the web app hid those pages and
+  redirected their routes, while the hub's backend, which does get the
+  file, served them. It has been so since the brand file was introduced
+  in 5.19.0; the desktop app builds from a checkout and was never
+  affected. The stage now copies `brand/` to `/brand`.
+- Also missing on the hub for the same reason: the **Quality reviewer**
+  switch on the Users page (5.44.0 said to use it there).
+- **A hub build with no brand file now fails** (`vite.config.ts`, `--mode
+  hub` only) instead of building the defaults. A bare checkout still
+  builds PMI's desktop app as before.
+- **For a company's own copy:** its hub's web app was built on PMI's
+  defaults too, so it carried PMI's name and feature set whatever its
+  `brand.json` said. After this release and a hub rebuild
+  (`update-from-upstream.ps1`) it shows the company's own.
+- No code in the app changed. No migration. Desktop installs get a new
+  version number and nothing else.
+- A finance test had started failing with the calendar, not with any
+  change: its sample bank lines are dated November 2026 and it asked for
+  the default last 30 days. It now asks for a window that includes them
+  (`test_finance.py`).
+
+Checked by building the image and reading the features out of its web
+app (9 before, all 14 after), and by opening the web app from the 5.44.1
+image and from the fixed one in a headless browser against a stubbed
+server: `/quickbooks`, `/bank`, `/skills` and `/pipeline` went to Today
+before and open now, and the QuickBooks page asks for the Intuit keys.
+Backend suite 428 passed, 2 skipped; `tsc` and the production build
+pass. Not yet seen on the real hub.
+
 ### v5.44.1 · build 333 — 2026-12-14
 **The chat tells you whether Gerry is working or the message was lost**
 
