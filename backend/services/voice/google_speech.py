@@ -40,19 +40,20 @@ class VoiceNotConfiguredError(Exception):
     """Raised when no Google Cloud API key is stored in the keyring."""
 
 
-# Live transcription posts a chunk every few seconds; a fresh client per call
-# pays for DNS and a TLS handshake each time.
-_STT_CLIENT: httpx.AsyncClient | None = None
+# Live transcription posts a chunk every few seconds and voice chat asks for
+# speech one sentence at a time; a fresh client per call pays for DNS and a
+# TLS handshake each time.
+_CLIENT: httpx.AsyncClient | None = None
 
 
-def _stt_client() -> httpx.AsyncClient:
-    global _STT_CLIENT
-    if _STT_CLIENT is None or _STT_CLIENT.is_closed:
-        _STT_CLIENT = httpx.AsyncClient(
+def _client() -> httpx.AsyncClient:
+    global _CLIENT
+    if _CLIENT is None or _CLIENT.is_closed:
+        _CLIENT = httpx.AsyncClient(
             timeout=60,
             limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=120),
         )
-    return _STT_CLIENT
+    return _CLIENT
 
 
 class VoiceApiError(Exception):
@@ -133,7 +134,7 @@ async def transcribe(
         from services.voice import gcs_stt
 
         if gcs_stt.is_configured():
-            return await gcs_stt.transcribe_short(audio, base_mime)
+            return await gcs_stt.transcribe_short(audio, base_mime, phrases=phrases)
     encoding, sample_rate = _ENCODINGS.get(base_mime, ("WEBM_OPUS", 48000))
 
     config: dict[str, object] = {
@@ -147,8 +148,7 @@ async def transcribe(
     if phrases:
         config["speechContexts"] = [{"phrases": phrases[:500], "boost": 15.0}]
 
-    client = _stt_client()
-    resp = await client.post(
+    resp = await _client().post(
         STT_URL,
         params={"key": _api_key()},
         json={"config": config, "audio": {"content": base64.b64encode(audio).decode()}},
@@ -177,16 +177,15 @@ async def synthesize(
 
     async def _request(voice: str) -> httpx.Response:
         language_code = "-".join(voice.split("-")[:2]) or DEFAULT_LANGUAGE
-        async with httpx.AsyncClient(timeout=60) as client:
-            return await client.post(
-                TTS_URL,
-                params={"key": _api_key()},
-                json={
-                    "input": {"text": text},
-                    "voice": {"languageCode": language_code, "name": voice},
-                    "audioConfig": {"audioEncoding": "MP3", "speakingRate": speaking_rate},
-                },
-            )
+        return await _client().post(
+            TTS_URL,
+            params={"key": _api_key()},
+            json={
+                "input": {"text": text},
+                "voice": {"languageCode": language_code, "name": voice},
+                "audioConfig": {"audioEncoding": "MP3", "speakingRate": speaking_rate},
+            },
+        )
 
     resp = await _request(voice_name)
     if resp.status_code != 200 and voice_name != FALLBACK_VOICE:

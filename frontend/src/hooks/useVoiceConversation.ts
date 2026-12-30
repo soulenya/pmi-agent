@@ -1,7 +1,7 @@
 /**
  * useVoiceConversation — hands-free listening segment for Voice Conversation mode.
  *
- * One "segment" = open the mic, wait for the user to speak, detect ~1.5 s of
+ * One "segment" = open the mic, wait for the user to speak, detect ~1 s of
  * silence after speech, stop, transcribe, and hand the text to onTranscript.
  * The mic is fully released between segments (no echo while Gerry replies);
  * the caller starts the next segment when the spoken reply finishes.
@@ -18,7 +18,7 @@ interface Options {
   onError?: (message: string) => void;
 }
 
-const SILENCE_MS = 1500; // pause length that ends an utterance
+const SILENCE_MS = 1000; // pause length that ends an utterance
 const MAX_SEGMENT_MS = 55_000; // Google STT sync limit is 60 s of audio
 const SPEECH_RMS = 0.02; // volume threshold counting as speech
 

@@ -12,6 +12,8 @@ Audio is proxied straight through to Google — never stored on disk or in the D
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -21,7 +23,9 @@ from database import get_db
 from dependencies import get_current_user
 from models.db.user import User
 from routers.settings import _get_setting
-from services.voice import google_speech
+from services.voice import google_speech, vocabulary
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/voice", tags=["voice"])
 
@@ -71,6 +75,7 @@ async def list_voices(_user: User = Depends(get_current_user)) -> list[VoiceOut]
 @router.post("/transcribe", response_model=TranscriptOut)
 async def transcribe(
     file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
     _user: User = Depends(get_current_user),
 ) -> TranscriptOut:
     audio = await file.read()
@@ -82,7 +87,14 @@ async def transcribe(
             "Audio clip too large — keep recordings under a minute.",
         )
     try:
-        text = await google_speech.transcribe(audio, file.content_type or "audio/webm")
+        phrases = await vocabulary.voice_phrases(db)
+    except Exception:  # noqa: BLE001 — hints never cost the transcript
+        logger.exception("Could not build the speech hints; transcribing without them")
+        phrases = []
+    try:
+        text = await google_speech.transcribe(
+            audio, file.content_type or "audio/webm", phrases=phrases or None
+        )
     except Exception as exc:  # noqa: BLE001
         raise _voice_error(exc) from exc
     return TranscriptOut(text=text)

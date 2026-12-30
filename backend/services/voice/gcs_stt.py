@@ -265,11 +265,22 @@ def _parse_transcript(response: dict, gcs_uri: str) -> str:
     return " ".join(pieces).strip()
 
 
-async def transcribe_short(audio: bytes, mime_type: str | None = None) -> str:
+def _adaptation(phrases: list[str] | None) -> dict | None:
+    """Phrases to favour, as the inline phrase set v2 takes; None when there are none."""
+    values = [{"value": p, "boost": 15} for p in (phrases or [])[:500] if p.strip()]
+    if not values:
+        return None
+    return {"phraseSets": [{"inlinePhraseSet": {"phrases": values}}]}
+
+
+async def transcribe_short(
+    audio: bytes, mime_type: str | None = None, phrases: list[str] | None = None
+) -> str:
     """Synchronous v2 ``recognize`` on an inline clip (≤ 60 s, ≤ 10 MB).
 
     v2 decodes the container itself, so this takes what v1 cannot — notably
     the AAC-in-MP4 that iPhone Safari's MediaRecorder produces. No GCS upload.
+    ``phrases`` are words to favour, as in ``transcribe_long``.
     """
     if not is_configured():
         raise SttNotConfiguredError("Google STT v2 isn't configured.")
@@ -293,6 +304,9 @@ async def transcribe_short(audio: bytes, mime_type: str | None = None) -> str:
         },
         "content": base64.b64encode(audio).decode(),
     }
+    adaptation = _adaptation(phrases)
+    if adaptation:
+        body["config"]["adaptation"] = adaptation
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.post(url, headers=headers, json=body)
     if resp.status_code != 200:
@@ -394,20 +408,9 @@ async def transcribe_long(
                 "files": [{"uri": gcs_uri}],
                 "recognitionOutputConfig": {"inlineResponseConfig": {}},
             }
-            if phrases:
-                body["config"]["adaptation"] = {
-                    "phraseSets": [
-                        {
-                            "inlinePhraseSet": {
-                                "phrases": [
-                                    {"value": p, "boost": 15}
-                                    for p in phrases[:500]
-                                    if p.strip()
-                                ]
-                            }
-                        }
-                    ]
-                }
+            adaptation = _adaptation(phrases)
+            if adaptation:
+                body["config"]["adaptation"] = adaptation
             start = await client.post(batch_url, headers=headers, json=body)
             if start.status_code != 200:
                 raise SttError(

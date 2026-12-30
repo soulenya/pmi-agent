@@ -165,6 +165,11 @@ async def get_company_context(db: AsyncSession) -> str:
     )
 
 
+async def get_company_context_text(db: AsyncSession) -> str:
+    """The cached company context as written, with no prompt framing around it."""
+    return (await _read_setting(db, KEY_MD, "")).strip()[:MAX_COMPANY_CONTEXT_CHARS]
+
+
 async def get_company_context_for_prompt(db: AsyncSession) -> str:
     """Company facts for one-shot prompts (email drafting, summaries) that have
     no tools to fall back on, so the fallback is a placeholder, not a guess."""
