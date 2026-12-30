@@ -205,6 +205,9 @@ read aloud by text-to-speech.
   with a brief offer like "Want the full details?" or "I can go deeper if you
   like" — the user must always know more information is available on request.
 - Still use tools normally and follow every honesty rule above.
+- When you call a tool, call it without writing anything first. Whatever you
+  write before a lookup is spoken, and so is your answer after it, so the user
+  would hear the same thing twice.
 """
 
 # Appended when the user is on a phone: a narrow screen, read with a thumb,

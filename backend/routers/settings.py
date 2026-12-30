@@ -43,6 +43,10 @@ _KEY_PATTERN = "^(" + "|".join(_KEY_NAMES) + ")$"
 # constant that decides which steps to show.
 ONBOARDING_VERSION = 2
 
+# How hard the model thinks on a spoken turn. "default" sends nothing and
+# leaves it to the model; the rest are the levels Anthropic's API takes.
+VOICE_EFFORTS = ("default", "low", "medium", "high", "xhigh", "max")
+
 # ── Setting keys that are safe to expose ────────────────────────────────────
 
 EXPOSED_KEYS = {
@@ -59,6 +63,7 @@ EXPOSED_KEYS = {
     "notifications.email_enabled",
     "voice.speak_replies",
     "voice.voice_name",
+    "voice.effort",
 }
 
 DEFAULTS: dict[str, object] = {
@@ -75,6 +80,7 @@ DEFAULTS: dict[str, object] = {
     "notifications.email_enabled": False,
     "voice.speak_replies": False,
     "voice.voice_name": "en-US-Chirp3-HD-Kore",
+    "voice.effort": "default",
 }
 
 
@@ -113,6 +119,7 @@ class SettingsOut(BaseModel):
     notifications_email_enabled: bool
     voice_speak_replies: bool
     voice_voice_name: str
+    voice_effort: str = "default"
     # API key presence (never expose actual keys)
     openai_key_set: bool
     anthropic_key_set: bool
@@ -135,6 +142,7 @@ class SettingsUpdate(BaseModel):
     notifications_email_enabled: bool | None = None
     voice_speak_replies: bool | None = None
     voice_voice_name: str | None = Field(None, min_length=1, max_length=64)
+    voice_effort: str | None = Field(None, pattern="^(" + "|".join(VOICE_EFFORTS) + ")$")
     # API keys — stored in OS keyring, never in DB
     openai_api_key: str | None = Field(None, min_length=1, max_length=500)
     anthropic_api_key: str | None = Field(None, min_length=1, max_length=500)
@@ -178,6 +186,7 @@ async def get_settings(
         notifications_email_enabled=bool(await _get_setting(db, "notifications.email_enabled")),
         voice_speak_replies=bool(await _get_setting(db, "voice.speak_replies")),
         voice_voice_name=str(await _get_setting(db, "voice.voice_name")),
+        voice_effort=str(await _get_setting(db, "voice.effort")),
         openai_key_set=app_settings.get_api_key("openai") is not None,
         anthropic_key_set=app_settings.get_api_key("anthropic") is not None,
         voyage_key_set=app_settings.get_api_key("voyage") is not None,
@@ -276,6 +285,7 @@ async def update_settings(
         "notifications.email_enabled": body.notifications_email_enabled,
         "voice.speak_replies": body.voice_speak_replies,
         "voice.voice_name": body.voice_voice_name,
+        "voice.effort": body.voice_effort,
     }
     for key, val in db_updates.items():
         if val is not None:

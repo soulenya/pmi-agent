@@ -306,6 +306,23 @@ def _tool_done_label(tool_name: str, result: str) -> str:
     return first_line
 
 
+async def _voice_stream_options(db: AsyncSession, client: Any) -> dict[str, Any]:
+    """What a spoken turn passes to the model besides the messages.
+
+    Only Claude takes an effort level; "default" (or anything unknown) sends
+    nothing and leaves the thinking to the model.
+    """
+    from routers.settings import VOICE_EFFORTS, _get_setting
+    from services.llm.anthropic_client import AnthropicClient
+
+    if not isinstance(client, AnthropicClient):
+        return {}
+    effort = str(await _get_setting(db, "voice.effort") or "").strip().lower()
+    if effort == "default" or effort not in VOICE_EFFORTS:
+        return {}
+    return {"effort": effort}
+
+
 async def _auto_title_conversation(
     db: AsyncSession,
     conversation_id: uuid.UUID,
@@ -447,6 +464,8 @@ class AgentExecutor:
 
         # ── 2. Build Ollama message history ───────────────────────────────────
         messages = await self._build_history(user_text, voice=voice, phone=phone)
+        # Settings > Voice: how hard the model thinks before a spoken answer.
+        stream_options = await _voice_stream_options(self.db, self.ollama) if voice else {}
 
         # ── 3. Agentic loop ───────────────────────────────────────────────────
         embedding_svc = await get_embedding_service_for_db(self.db)
@@ -492,7 +511,7 @@ class AgentExecutor:
             stopped_mid_stream = False
             try:
                 async for chunk in self.ollama.chat_stream(
-                    messages, tools=TOOL_DEFINITIONS
+                    messages, tools=TOOL_DEFINITIONS, **stream_options
                 ):
                     # This chunk is already in hand — emit it, THEN stop. Checking
                     # first would throw away text the model had produced.
@@ -681,7 +700,7 @@ class AgentExecutor:
         final_content = ""
         final_model = ""
         try:
-            async for chunk in self.ollama.chat_stream(messages, tools=None):
+            async for chunk in self.ollama.chat_stream(messages, tools=None, **stream_options):
                 if chunk.content:
                     final_content += chunk.content
                     yield WSToken(

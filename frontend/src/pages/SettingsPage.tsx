@@ -1833,6 +1833,16 @@ function NotificationsSection({
 
 // ── Voice section ──────────────────────────────────────────────────────────────────────────
 
+// The levels the backend accepts (routers/settings.py VOICE_EFFORTS).
+const VOICE_EFFORTS: [string, string][] = [
+  ["default", "Model default"],
+  ["low", "Low (fastest)"],
+  ["medium", "Medium"],
+  ["high", "High"],
+  ["xhigh", "Extra high"],
+  ["max", "Maximum (slowest)"],
+];
+
 function VoiceSection({
   settings,
   onChange,
@@ -1904,6 +1914,24 @@ function VoiceSection({
           {voices.map((v) => (
             <option key={v.name} value={v.name}>
               {v.name} ({v.gender})
+            </option>
+          ))}
+        </select>
+      </Field>
+
+      <Field
+        label="Thinking effort in voice chat"
+        hint="How long Gerry thinks before it answers when you talk to it. Lower starts speaking sooner; higher suits harder questions. Claude models only. Typed chat is not affected."
+      >
+        <select
+          value={settings.voice_effort ?? "default"}
+          disabled={!settings.google_key_set}
+          onChange={(e) => onChange({ voice_effort: e.target.value })}
+          className="w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
+        >
+          {VOICE_EFFORTS.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
             </option>
           ))}
         </select>

@@ -71,7 +71,73 @@ async def test_chat_stream_kwargs_bind_to_sdk_stream_signature():
 
     inspect.signature(AsyncMessages.stream).bind(None, **captured)
     assert "temperature" not in captured
+    assert "extra_body" not in captured
     assert "".join(ch.content for ch in chunks) == "ok" and chunks[-1].done
+
+
+def _refusal(message: str):
+    import anthropic
+    import httpx
+
+    response = httpx.Response(400, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+    return anthropic.BadRequestError(message, response=response, body=None)
+
+
+@pytest.mark.asyncio
+async def test_effort_goes_in_the_request_body_and_a_model_that_refuses_it_still_answers(monkeypatch):
+    import services.llm.anthropic_client as module
+
+    monkeypatch.setattr(module, "_NO_EFFORT", set())
+    calls: list[dict] = []
+
+    @asynccontextmanager
+    async def fake_stream(**kwargs):
+        calls.append(kwargs)
+        if kwargs["model"] == "old-model" and "extra_body" in kwargs:
+            raise _refusal("output_config.effort: Extra inputs are not permitted")
+
+        async def text_stream():
+            yield "ok"
+
+        async def get_final_message():
+            return _final_message()
+
+        yield SimpleNamespace(text_stream=text_stream(), get_final_message=get_final_message)
+
+    accepts = AnthropicClient(api_key="x", model="new-model")
+    accepts._client = SimpleNamespace(messages=SimpleNamespace(stream=fake_stream))
+    await anext(accepts.chat_stream(MESSAGES, effort="low"))
+    inspect.signature(AsyncMessages.stream).bind(None, **calls[0])
+    assert calls[0]["extra_body"] == {"output_config": {"effort": "low"}}
+
+    calls.clear()
+    refuses = AnthropicClient(api_key="x", model="old-model")
+    refuses._client = SimpleNamespace(messages=SimpleNamespace(stream=fake_stream))
+    first = [ch async for ch in refuses.chat_stream(MESSAGES, effort="low")]
+    second = [ch async for ch in refuses.chat_stream(MESSAGES, effort="low")]
+
+    assert "".join(ch.content for ch in first) == "".join(ch.content for ch in second) == "ok"
+    # Asked once with the level, answered without it, and not asked that way again.
+    assert ["extra_body" in c for c in calls] == [True, False, False]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_that_is_not_about_effort_is_not_swallowed(monkeypatch):
+    import anthropic
+
+    import services.llm.anthropic_client as module
+
+    monkeypatch.setattr(module, "_NO_EFFORT", set())
+
+    @asynccontextmanager
+    async def fake_stream(**kwargs):
+        raise _refusal("prompt is too long")
+        yield  # pragma: no cover
+
+    c = AnthropicClient(api_key="x")
+    c._client = SimpleNamespace(messages=SimpleNamespace(stream=fake_stream))
+    with pytest.raises(anthropic.BadRequestError):
+        [ch async for ch in c.chat_stream(MESSAGES, effort="low")]
 
 
 @pytest.mark.asyncio

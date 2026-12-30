@@ -30,6 +30,9 @@ MAX_TOKENS = 8192
 # surfaced in chat as "AsyncMessages.stream() got an unexpected keyword
 # argument 'temperature'" after the 5.29.0 dependency upgrade).
 
+# A model and effort level the API refused: asked once, then left alone.
+_NO_EFFORT: set[tuple[str, str]] = set()
+
 
 class AnthropicClient:
     """Async Anthropic client matching OllamaClient's interface."""
@@ -132,8 +135,13 @@ class AnthropicClient:
         messages: list[dict],
         tools: list[dict] | None = None,
         temperature: float = 0.3,  # accepted, not sent — see module note
+        effort: str | None = None,
     ) -> AsyncGenerator[StreamChunk, None]:
-        """Stream chat completion tokens."""
+        """Stream chat completion tokens.
+
+        ``effort`` (low … max) is how hard the model thinks before it writes;
+        None leaves it to the model.
+        """
         system, filtered = self._split_messages(messages)
         kwargs: dict = {
             "model": self._model,
@@ -144,34 +152,49 @@ class AnthropicClient:
             kwargs["system"] = system
         if tools:
             kwargs["tools"] = self._convert_tools(tools)
+        if effort and (self._model, effort) not in _NO_EFFORT:
+            # Not a named argument of the SDK; this is where the API takes it.
+            kwargs["extra_body"] = {"output_config": {"effort": effort}}
 
         tool_calls: list[dict] = []
         usage = (0, 0, 0, 0)
 
-        async with self._client.messages.stream(**kwargs) as stream:
-            # stream.text_stream is the SDK's reliable way to get text tokens.
-            # It handles all internal SSE events correctly across SDK versions.
-            async for text_chunk in stream.text_stream:
-                yield StreamChunk(
-                    content=text_chunk,
-                    done=False,
-                    model=self._model,
-                )
+        while True:
+            started = False
+            try:
+                async with self._client.messages.stream(**kwargs) as stream:
+                    started = True
+                    # stream.text_stream is the SDK's reliable way to get text tokens.
+                    # It handles all internal SSE events correctly across SDK versions.
+                    async for text_chunk in stream.text_stream:
+                        yield StreamChunk(
+                            content=text_chunk,
+                            done=False,
+                            model=self._model,
+                        )
 
-            # get_final_message() waits for the stream to complete and returns
-            # the full Message object including all tool_use blocks.
-            final = await stream.get_final_message()
-            usage = self._usage(final.usage, bool(tools))
+                    # get_final_message() waits for the stream to complete and returns
+                    # the full Message object including all tool_use blocks.
+                    final = await stream.get_final_message()
+                    usage = self._usage(final.usage, bool(tools))
 
-            for block in final.content:
-                if block.type == "tool_use":
-                    tool_calls.append({
-                        "id": block.id,
-                        "function": {
-                            "name": block.name,
-                            "arguments": block.input,  # already a dict
-                        }
-                    })
+                    for block in final.content:
+                        if block.type == "tool_use":
+                            tool_calls.append({
+                                "id": block.id,
+                                "function": {
+                                    "name": block.name,
+                                    "arguments": block.input,  # already a dict
+                                }
+                            })
+                break
+            except anthropic.BadRequestError as exc:
+                # A model that does not take the setting answers the turn without it.
+                if started or "extra_body" not in kwargs or "effort" not in str(exc):
+                    raise
+                _NO_EFFORT.add((self._model, effort or ""))
+                del kwargs["extra_body"]
+                logger.warning("%s does not take effort=%s; continuing without it", self._model, effort)
 
         yield StreamChunk(
             content="",

@@ -14,6 +14,8 @@ export interface AppSettings {
   notifications_email_enabled: boolean;
   voice_speak_replies: boolean;
   voice_voice_name: string;
+  /** How hard the model thinks on a spoken turn: default | low | medium | high | xhigh | max. */
+  voice_effort?: string;
   openai_key_set: boolean;
   anthropic_key_set: boolean;
   voyage_key_set: boolean;
@@ -69,6 +71,7 @@ export interface SettingsUpdate {
   notifications_email_enabled?: boolean;
   voice_speak_replies?: boolean;
   voice_voice_name?: string;
+  voice_effort?: string;
   openai_api_key?: string;
   anthropic_api_key?: string;
   voyage_api_key?: string;
