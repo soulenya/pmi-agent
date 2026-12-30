@@ -9,11 +9,15 @@ Endpoints used (v1, API-key auth):
 from __future__ import annotations
 
 import base64
+import logging
 import re
+import time
 
 import httpx
 
 from config import settings as app_settings
+
+logger = logging.getLogger(__name__)
 
 STT_URL = "https://speech.googleapis.com/v1/speech:recognize"
 TTS_URL = "https://texttospeech.googleapis.com/v1/text:synthesize"
@@ -54,6 +58,12 @@ def _client() -> httpx.AsyncClient:
             limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=120),
         )
     return _CLIENT
+
+
+# After a failed v2 request the default model takes the clips for a while, so a
+# model the region lacks or a key that cannot be fetched slows one clip, not all.
+_V2_COOLDOWN_SECONDS = 300
+_v2_retry_at = 0.0
 
 
 class VoiceApiError(Exception):
@@ -120,21 +130,32 @@ async def transcribe(
     mime_type: str,
     language_code: str = DEFAULT_LANGUAGE,
     phrases: list[str] | None = None,
+    model: str | None = None,
 ) -> str:
     """Transcribe a short (≤60 s) audio clip to text.
 
     ``phrases`` are speech-adaptation hints (names, companies, jargon from
     the calendar/meeting prep) so entities like "In-Q-Tel" aren't mangled
     into phonetic lookalikes at the source.
-    """
-    base_mime = mime_type.split(";")[0].strip().lower()
-    if base_mime not in _ENCODINGS:
-        # iPhone Safari records AAC in MP4, which v1 cannot decode; v2 sniffs
-        # the container itself. Fall through to the v1 default if v2 is not set up.
-        from services.voice import gcs_stt
 
-        if gcs_stt.is_configured():
-            return await gcs_stt.transcribe_short(audio, base_mime, phrases=phrases)
+    ``model`` asks for a v2 model (e.g. ``chirp_3``). It is used when v2 is
+    set up; without it, or if that request fails, the clip goes the way it
+    always has.
+    """
+    from services.voice import gcs_stt
+
+    global _v2_retry_at
+    base_mime = mime_type.split(";")[0].strip().lower()
+    if model and time.monotonic() >= _v2_retry_at and gcs_stt.is_configured():
+        try:
+            return await gcs_stt.transcribe_short(audio, base_mime, phrases=phrases, model=model)
+        except Exception:  # noqa: BLE001 — a model or region that is not there must not cost the turn
+            _v2_retry_at = time.monotonic() + _V2_COOLDOWN_SECONDS
+            logger.warning("Transcription with %s failed; using the default model", model, exc_info=True)
+    # iPhone Safari records AAC in MP4, which v1 cannot decode; v2 sniffs the
+    # container itself. Fall through to the v1 default if v2 is not set up.
+    if base_mime not in _ENCODINGS and gcs_stt.is_configured():
+        return await gcs_stt.transcribe_short(audio, base_mime, phrases=phrases)
     encoding, sample_rate = _ENCODINGS.get(base_mime, ("WEBM_OPUS", 48000))
 
     config: dict[str, object] = {

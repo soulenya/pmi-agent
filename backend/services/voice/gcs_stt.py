@@ -175,6 +175,7 @@ def install_key(raw: bytes) -> Path:
         _BUNDLED_KEY.write_bytes(raw)
     except OSError as exc:
         raise SttError(f"Couldn't save the transcription key: {exc}") from exc
+    _forget_short_auth()
     return _BUNDLED_KEY
 
 
@@ -273,8 +274,46 @@ def _adaptation(phrases: list[str] | None) -> dict | None:
     return {"phraseSets": [{"inlinePhraseSet": {"phrases": values}}]}
 
 
+# Voice chat sends a clip per utterance. Reading the key, minting a token and
+# opening a connection every time adds network round trips to every turn.
+_SHORT_CLIENT: httpx.AsyncClient | None = None
+_SHORT_CREDS: tuple[object, str, str | None] | None = None
+
+
+def _short_client() -> httpx.AsyncClient:
+    global _SHORT_CLIENT
+    if _SHORT_CLIENT is None or _SHORT_CLIENT.is_closed:
+        _SHORT_CLIENT = httpx.AsyncClient(
+            timeout=60,
+            limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=120),
+        )
+    return _SHORT_CLIENT
+
+
+def _short_auth() -> tuple[str, str, str | None]:
+    """Return (token, project_id, quota_project) for the sync API — blocking.
+
+    The credentials are loaded once and their token reused until it expires.
+    """
+    global _SHORT_CREDS
+    if _SHORT_CREDS is None:
+        _SHORT_CREDS = _load_credentials()
+    creds, project_id, quota_project = _SHORT_CREDS
+    if not getattr(creds, "valid", False):
+        _refresh_token(creds)
+    return creds.token, project_id, quota_project  # type: ignore[attr-defined]
+
+
+def _forget_short_auth() -> None:
+    global _SHORT_CREDS
+    _SHORT_CREDS = None
+
+
 async def transcribe_short(
-    audio: bytes, mime_type: str | None = None, phrases: list[str] | None = None
+    audio: bytes,
+    mime_type: str | None = None,
+    phrases: list[str] | None = None,
+    model: str = "latest_short",
 ) -> str:
     """Synchronous v2 ``recognize`` on an inline clip (≤ 60 s, ≤ 10 MB).
 
@@ -287,10 +326,9 @@ async def transcribe_short(
     location = settings.gcp_stt_location or "us"
     language = settings.gcp_stt_language or "en-US"
     await asyncio.to_thread(_ensure_key_downloaded)
-    creds, project_id, quota_project = await asyncio.to_thread(_load_credentials)
+    token, project_id, quota_project = await asyncio.to_thread(_short_auth)
     if not project_id:
         raise SttError("Couldn't determine the GCP project for transcription.")
-    token = await asyncio.to_thread(_refresh_token, creds)
     headers = {"Authorization": f"Bearer {token}"}
     if quota_project:
         headers["x-goog-user-project"] = quota_project
@@ -298,7 +336,7 @@ async def transcribe_short(
     body = {
         "config": {
             "autoDecodingConfig": {},
-            "model": "latest_short",
+            "model": model,
             "languageCodes": [language],
             "features": {"enableAutomaticPunctuation": True},
         },
@@ -307,9 +345,10 @@ async def transcribe_short(
     adaptation = _adaptation(phrases)
     if adaptation:
         body["config"]["adaptation"] = adaptation
-    async with httpx.AsyncClient(timeout=60) as client:
-        resp = await client.post(url, headers=headers, json=body)
+    resp = await _short_client().post(url, headers=headers, json=body)
     if resp.status_code != 200:
+        if resp.status_code in (401, 403):
+            _forget_short_auth()  # a replaced or revoked key: read it again next time
         raise SttError(f"recognize failed — HTTP {resp.status_code}: {resp.text[:300]}")
     pieces = [
         r["alternatives"][0].get("transcript", "").strip()

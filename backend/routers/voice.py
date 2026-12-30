@@ -19,6 +19,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import settings
 from database import get_db
 from dependencies import get_current_user
 from models.db.user import User
@@ -93,7 +94,10 @@ async def transcribe(
         phrases = []
     try:
         text = await google_speech.transcribe(
-            audio, file.content_type or "audio/webm", phrases=phrases or None
+            audio,
+            file.content_type or "audio/webm",
+            phrases=phrases or None,
+            model=settings.gcp_stt_voice_model or None,
         )
     except Exception as exc:  # noqa: BLE001
         raise _voice_error(exc) from exc

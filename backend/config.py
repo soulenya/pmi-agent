@@ -208,6 +208,9 @@ class Settings(BaseSettings):
     #   GCP_PROJECT_ID            — project id (only needed if ADC can't infer it)
     #   GCP_STT_LOCATION          — STT region (must support the chosen model)
     #   GCP_STT_MODEL             — recognition model (long, chirp_2, …)
+    #   GCP_STT_VOICE_MODEL       — model for voice-chat clips, on the v2 sync
+    #                               API with the same credentials. Blank keeps
+    #                               voice chat on the older v1 API-key path.
     #   GCP_STT_LANGUAGE          — BCP-47 language code
     #   GCP_STT_DIARIZE           — tag speakers (model/region must support it)
     gcp_stt_bucket: str = _BRAND.gcp.get("stt_bucket", "")
@@ -217,6 +220,7 @@ class Settings(BaseSettings):
     # single-region locations (e.g. us-central1) reject it.
     gcp_stt_location: str = "us"
     gcp_stt_model: str = "long"
+    gcp_stt_voice_model: str = "chirp_3"
     gcp_stt_language: str = "en-US"
     # Speaker diarization is off by default: batchRecognize support varies by
     # model/region and rejects the request where unsupported. Enable only with a
