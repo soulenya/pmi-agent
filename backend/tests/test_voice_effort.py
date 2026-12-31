@@ -32,7 +32,9 @@ async def test_a_spoken_turn_sends_the_chosen_level_and_nothing_for_default(db_s
         db_session.add(SystemSetting(key="voice.effort", value=stored))
         await db_session.flush()
 
-    assert await _voice_stream_options(db_session, AnthropicClient(api_key="x")) == expected
+    options = await _voice_stream_options(db_session, AnthropicClient(api_key="x"))
+
+    assert {k: v for k, v in options.items() if k == "effort"} == expected
 
 
 @pytest.mark.asyncio
@@ -41,3 +43,12 @@ async def test_other_providers_are_not_sent_an_effort_they_would_reject(db_sessi
     await db_session.flush()
 
     assert await _voice_stream_options(db_session, OpenAIClient(api_key="x", model="gpt-x")) == {}
+
+
+@pytest.mark.asyncio
+async def test_push_to_talk_is_off_until_switched_on(client, auth_headers):
+    assert (await client.get("/settings", headers=auth_headers)).json()["voice_push_to_talk"] is False
+
+    saved = await client.put("/settings", headers=auth_headers, json={"voice_push_to_talk": True})
+
+    assert saved.status_code == 200 and saved.json()["voice_push_to_talk"] is True

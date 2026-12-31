@@ -1,8 +1,10 @@
 /**
- * useVoiceConversation — hands-free listening segment for Voice Conversation mode.
+ * useVoiceConversation — one listening segment for Voice Conversation mode.
  *
- * One "segment" = open the mic, wait for the user to speak, detect ~1 s of
- * silence after speech, stop, transcribe, and hand the text to onTranscript.
+ * Hands-free, one "segment" = open the mic, wait for the user to speak, detect
+ * ~1 s of silence after speech, stop, transcribe, and hand the text to
+ * onTranscript. With push-to-talk the segment lasts exactly as long as the
+ * key is held.
  * The mic is fully released between segments (no echo while Gerry replies);
  * the caller starts the next segment when the spoken reply finishes.
  */
@@ -21,6 +23,7 @@ interface Options {
 const SILENCE_MS = 1000; // pause length that ends an utterance
 const MAX_SEGMENT_MS = 55_000; // Google STT sync limit is 60 s of audio
 const SPEECH_RMS = 0.02; // volume threshold counting as speech
+const TAP_MS = 350; // push-to-talk held for less than this is a tap, not speech
 
 /** The first container this browser can record. Safari has no webm; it gives mp4. */
 function recordingMime(): string | undefined {
@@ -38,6 +41,10 @@ export function useVoiceConversation({ onTranscript, onError }: Options) {
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef(0);
+  // Push-to-talk: ends the segment in hand, or notes that the key was let go
+  // before the microphone had even opened.
+  const finishRef = useRef<(() => void) | null>(null);
+  const releasedEarlyRef = useRef(false);
 
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
@@ -54,12 +61,26 @@ export function useVoiceConversation({ onTranscript, onError }: Options) {
 
   const stop = useCallback(() => {
     sessionRef.current += 1;
+    finishRef.current = null;
     releaseHardware();
     setStatus("idle");
   }, [releaseHardware]);
 
-  const start = useCallback(async () => {
+  /** Push-to-talk: the key was released, so send what has been said. */
+  const finish = useCallback(() => {
+    if (finishRef.current) finishRef.current();
+    else releasedEarlyRef.current = true;
+  }, []);
+
+  /**
+   * Open the mic for one segment. Hands-free ends it on a pause; `manual`
+   * (push-to-talk) ends it only when `finish` is called, and never reopens
+   * the mic by itself.
+   */
+  const start = useCallback(async (manual = false) => {
     const session = ++sessionRef.current;
+    finishRef.current = null;
+    releasedEarlyRef.current = false;
     releaseHardware();
     setStatus("listening");
 
@@ -98,18 +119,24 @@ export function useVoiceConversation({ onTranscript, onError }: Options) {
     let spoke = false;
     let lastVoiceAt = 0;
     const startedAt = performance.now();
-    let outcome: "transcribe" | "restart" | null = null;
+    let outcome: "transcribe" | "restart" | "discard" | null = null;
 
     recorder.onstop = async () => {
       if (session !== sessionRef.current) return;
+      finishRef.current = null;
       releaseHardware();
       if (outcome === "restart") {
         void start(); // silent segment rollover — keep listening
         return;
       }
+      if (outcome === "discard") {
+        setStatus("idle");
+        return;
+      }
       const blob = new Blob(chunks, { type: recorder.mimeType || mime || "audio/webm" });
       if (blob.size === 0) {
-        void start();
+        if (manual) setStatus("idle");
+        else void start();
         return;
       }
       setStatus("transcribing");
@@ -119,13 +146,16 @@ export function useVoiceConversation({ onTranscript, onError }: Options) {
         if (text) {
           setStatus("idle"); // mic stays released while Gerry thinks/speaks
           onTranscriptRef.current(text);
+        } else if (manual) {
+          setStatus("idle"); // nothing was said while the key was held
         } else {
           void start(); // heard noise but no words — keep listening
         }
       } catch {
         if (session !== sessionRef.current) return;
         onErrorRef.current?.("Transcription failed — check the voice settings.");
-        void start();
+        if (manual) setStatus("idle");
+        else void start();
       }
     };
 
@@ -143,6 +173,16 @@ export function useVoiceConversation({ onTranscript, onError }: Options) {
       }
 
       const tooLong = now - startedAt > MAX_SEGMENT_MS;
+      if (manual) {
+        // Held open by the user: only the transcription limit ends it early.
+        if (tooLong) {
+          outcome = "transcribe";
+          recorder.stop();
+          return;
+        }
+        rafRef.current = requestAnimationFrame(tick);
+        return;
+      }
       if (spoke && (now - lastVoiceAt > SILENCE_MS || tooLong)) {
         outcome = "transcribe";
         recorder.stop();
@@ -158,7 +198,18 @@ export function useVoiceConversation({ onTranscript, onError }: Options) {
 
     recorder.start();
     rafRef.current = requestAnimationFrame(tick);
+    if (manual) {
+      const end = () => {
+        if (session !== sessionRef.current || recorder.state !== "recording") return;
+        cancelAnimationFrame(rafRef.current);
+        // A tap is not speech; don't send a third of a second of nothing to be transcribed.
+        outcome = performance.now() - startedAt < TAP_MS ? "discard" : "transcribe";
+        recorder.stop();
+      };
+      finishRef.current = end;
+      if (releasedEarlyRef.current) end();
+    }
   }, [releaseHardware]);
 
-  return { status, start, stop };
+  return { status, start, stop, finish };
 }

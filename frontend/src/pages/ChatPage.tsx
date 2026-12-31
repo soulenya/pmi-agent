@@ -290,6 +290,7 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
       handleSendRef.current(prefix ? `${prefix}\n\n${text}` : text);
     },
     speakReplies: (appSettings?.voice_speak_replies ?? false) && voiceEnabled,
+    pushToTalk: appSettings?.voice_push_to_talk ?? false,
   });
   const { voiceMode, voiceModeRef, toggle: toggleVoiceMode, exit: exitVoiceMode, interrupt: interruptSpeech } = voice;
 
@@ -556,6 +557,7 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
           voice.onToken(msg.content);
         } else if (msg.type === "tool_status") {
           const frame = msg as unknown as WSToolStatusFrame;
+          if (frame.status === "running") voice.onToolStart(frame.tool_name, frame.label);
           setToolActivities((prev) => {
             // Update existing entry for this tool_name or append
             const idx = [...prev].reverse().findIndex((a: ToolActivity) => a.tool_name === frame.tool_name);
@@ -1167,7 +1169,15 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
         {/* Voice conversation banner */}
         {voiceMode && (
           <div className="mb-2">
-            <VoiceBanner phase={voice.phase} error={voice.error} onInterrupt={interruptSpeech} onExit={exitVoiceMode} />
+            <VoiceBanner
+              phase={voice.phase}
+              error={voice.error}
+              onInterrupt={interruptSpeech}
+              onExit={exitVoiceMode}
+              pushToTalk={voice.pushToTalk}
+              onHoldStart={voice.holdStart}
+              onHoldEnd={voice.holdEnd}
+            />
           </div>
         )}
 

@@ -120,6 +120,7 @@ export function MobileGerryPage() {
         conversationId={conversationId}
         compact
         voiceHost
+        handsFreeOnly
         placeholder="Or type to Gerry…"
         emptyHint="Say hello, ask about your day, or tell me something to note."
         className="min-h-0 flex-1"

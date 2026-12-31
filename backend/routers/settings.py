@@ -64,6 +64,7 @@ EXPOSED_KEYS = {
     "voice.speak_replies",
     "voice.voice_name",
     "voice.effort",
+    "voice.push_to_talk",
 }
 
 DEFAULTS: dict[str, object] = {
@@ -81,6 +82,7 @@ DEFAULTS: dict[str, object] = {
     "voice.speak_replies": False,
     "voice.voice_name": "en-US-Chirp3-HD-Kore",
     "voice.effort": "default",
+    "voice.push_to_talk": False,
 }
 
 
@@ -120,6 +122,7 @@ class SettingsOut(BaseModel):
     voice_speak_replies: bool
     voice_voice_name: str
     voice_effort: str = "default"
+    voice_push_to_talk: bool = False
     # API key presence (never expose actual keys)
     openai_key_set: bool
     anthropic_key_set: bool
@@ -143,6 +146,7 @@ class SettingsUpdate(BaseModel):
     voice_speak_replies: bool | None = None
     voice_voice_name: str | None = Field(None, min_length=1, max_length=64)
     voice_effort: str | None = Field(None, pattern="^(" + "|".join(VOICE_EFFORTS) + ")$")
+    voice_push_to_talk: bool | None = None
     # API keys — stored in OS keyring, never in DB
     openai_api_key: str | None = Field(None, min_length=1, max_length=500)
     anthropic_api_key: str | None = Field(None, min_length=1, max_length=500)
@@ -187,6 +191,7 @@ async def get_settings(
         voice_speak_replies=bool(await _get_setting(db, "voice.speak_replies")),
         voice_voice_name=str(await _get_setting(db, "voice.voice_name")),
         voice_effort=str(await _get_setting(db, "voice.effort")),
+        voice_push_to_talk=bool(await _get_setting(db, "voice.push_to_talk")),
         openai_key_set=app_settings.get_api_key("openai") is not None,
         anthropic_key_set=app_settings.get_api_key("anthropic") is not None,
         voyage_key_set=app_settings.get_api_key("voyage") is not None,
@@ -286,6 +291,7 @@ async def update_settings(
         "voice.speak_replies": body.voice_speak_replies,
         "voice.voice_name": body.voice_voice_name,
         "voice.effort": body.voice_effort,
+        "voice.push_to_talk": body.voice_push_to_talk,
     }
     for key, val in db_updates.items():
         if val is not None:

@@ -41,6 +41,8 @@ from services.agent.guardrails import (
     WRITING_STYLE_NOTE,
 )
 from services.agent.tools import TOOL_DEFINITIONS, ToolContext, artifact_links_for, dispatch_tool
+from services.agent import voice_tools
+from services.voice import day_context
 from services.agent.working_memory import NOTES_STATUS, NOTES_SYSTEM, WorkingMemory, cleared_status
 from services.agent.brain_tools import CHATS_PROMPT_GUIDE as _BRAIN_CHATS_GUIDE, PROMPT_GUIDE as _BRAIN_PROMPT_GUIDE
 from brand import escape_braces, get_brand
@@ -309,18 +311,25 @@ def _tool_done_label(tool_name: str, result: str) -> str:
 async def _voice_stream_options(db: AsyncSession, client: Any) -> dict[str, Any]:
     """What a spoken turn passes to the model besides the messages.
 
-    Only Claude takes an effort level; "default" (or anything unknown) sends
-    nothing and leaves the thinking to the model.
+    Only Claude takes these. The instructions are cached, since every pass of
+    the turn sends them again. The effort level comes from Settings > Voice;
+    "default" (or anything unknown) sends none and leaves the thinking to the model.
     """
     from routers.settings import VOICE_EFFORTS, _get_setting
+
+    if not _is_claude(client):
+        return {}
+    options: dict[str, Any] = {"cache_system": True}
+    effort = str(await _get_setting(db, "voice.effort") or "").strip().lower()
+    if effort != "default" and effort in VOICE_EFFORTS:
+        options["effort"] = effort
+    return options
+
+
+def _is_claude(client: Any) -> bool:
     from services.llm.anthropic_client import AnthropicClient
 
-    if not isinstance(client, AnthropicClient):
-        return {}
-    effort = str(await _get_setting(db, "voice.effort") or "").strip().lower()
-    if effort == "default" or effort not in VOICE_EFFORTS:
-        return {}
-    return {"effort": effort}
+    return isinstance(client, AnthropicClient)
 
 
 async def _auto_title_conversation(
@@ -466,6 +475,10 @@ class AgentExecutor:
         messages = await self._build_history(user_text, voice=voice, phone=phone)
         # Settings > Voice: how hard the model thinks before a spoken answer.
         stream_options = await _voice_stream_options(self.db, self.ollama) if voice else {}
+        # A spoken turn starts with the everyday tools; `more_tools` brings the rest.
+        tools = TOOL_DEFINITIONS
+        if voice and _is_claude(self.ollama):
+            tools = voice_tools.short_list(TOOL_DEFINITIONS)
 
         # ── 3. Agentic loop ───────────────────────────────────────────────────
         embedding_svc = await get_embedding_service_for_db(self.db)
@@ -511,7 +524,7 @@ class AgentExecutor:
             stopped_mid_stream = False
             try:
                 async for chunk in self.ollama.chat_stream(
-                    messages, tools=TOOL_DEFINITIONS, **stream_options
+                    messages, tools=tools, **stream_options
                 ):
                     # This chunk is already in hand — emit it, THEN stop. Checking
                     # first would throw away text the model had produced.
@@ -604,7 +617,23 @@ class AgentExecutor:
                     "tool_calls": tool_calls_this_round,
                 })
 
-            for tc in tool_calls_this_round:
+            # Lookups asked for in the same step of a spoken turn are run at the
+            # same time. Their "running" lines go out first, so the screen (and
+            # the spoken "checking…") does not wait for the slowest of them.
+            together: dict[int, str] = {}
+            if voice and voice_tools.can_run_together(tool_calls_this_round) and not self._stop_requested():
+                for tc in tool_calls_this_round:
+                    fn = tc.get("function", {})
+                    raw = fn.get("arguments", {})
+                    yield WSToolStatus(
+                        tool_name=fn.get("name", ""),
+                        status="running",
+                        label=_tool_running_label(fn.get("name", ""), raw if isinstance(raw, dict) else {}),
+                        conversation_id=str(self.conversation_id),
+                    ).model_dump_json()
+                together = dict(enumerate(await voice_tools.run_together(tool_ctx, tool_calls_this_round)))
+
+            for position, tc in enumerate(tool_calls_this_round):
                 # Checked BEFORE dispatch: a tool can send mail or write to Drive,
                 # so "stop" has to mean "don't start the next one".
                 if self._stop_requested():
@@ -621,17 +650,31 @@ class AgentExecutor:
                 args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
                 tc_id = tc.get("id", "")
 
-                # Emit "running" status so the UI can show a live indicator
-                running_label = _tool_running_label(tool_name, args)
-                yield WSToolStatus(
-                    tool_name=tool_name,
-                    status="running",
-                    label=running_label,
-                    conversation_id=str(self.conversation_id),
-                ).model_dump_json()
+                if tool_name == voice_tools.MORE_TOOLS and tools is not TOOL_DEFINITIONS:
+                    # Not a tool that does anything: the next pass is sent the full list.
+                    tools = TOOL_DEFINITIONS
+                    messages.append(
+                        self.ollama.build_tool_result_message(tc_id, tool_name, voice_tools.MORE_TOOLS_RESULT)
+                    )
+                    continue
 
-                result = await dispatch_tool(tool_ctx, tool_name, args)
-                await self.db.commit()  # flush any tool-created DB rows
+                if position in together:
+                    result = together[position]
+                else:
+                    # Emit "running" status so the UI can show a live indicator
+                    running_label = _tool_running_label(tool_name, args)
+                    yield WSToolStatus(
+                        tool_name=tool_name,
+                        status="running",
+                        label=running_label,
+                        conversation_id=str(self.conversation_id),
+                    ).model_dump_json()
+
+                    result = await dispatch_tool(tool_ctx, tool_name, args)
+                    await self.db.commit()  # flush any tool-created DB rows
+                    if voice and tool_name not in voice_tools.PARALLEL_LOOKUPS:
+                        # It may have changed a task, the calendar or the mail.
+                        day_context.forget(self.user_id)
 
                 # Emit "done" status with a brief summary
                 done_label = _tool_done_label(tool_name, result)
@@ -867,6 +910,15 @@ class AgentExecutor:
                 messages[0]["content"] += room_ctx
         except Exception:  # noqa: BLE001 — workroom is best-effort context
             logger.exception("Failed to build workroom context")
+
+        # Voice: today's calendar, tasks and mail, read when voice started. Its
+        # own system message, after the instructions, because it changes every
+        # few minutes and the instructions (which are cached) do not.
+        if voice:
+            snapshot = day_context.cached(self.user_id)
+            day_context.refresh_soon(self.user_id)
+            if snapshot:
+                messages.append({"role": "system", "content": snapshot})
 
         # The most-recent window can begin mid-conversation on an assistant turn;
         # skip leading non-user messages so the conversation starts on a user

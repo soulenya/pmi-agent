@@ -148,6 +148,8 @@ export interface ConversationPaneProps {
   className?: string;
   /** The pane the "Talk with Little Gerry" buttons flip into voice mode. */
   voiceHost?: boolean;
+  /** The phone home: it draws its own big mic and has no key to hold, so voice stays hands-free. */
+  handsFreeOnly?: boolean;
 }
 
 export function ConversationPane({
@@ -162,6 +164,7 @@ export function ConversationPane({
   emptyHint = "Ask me anything about your work, documents, or tasks.",
   className,
   voiceHost = false,
+  handsFreeOnly = false,
 }: ConversationPaneProps) {
   const token = useAuthStore((s) => s.accessToken);
   const qc = useQueryClient();
@@ -210,6 +213,7 @@ export function ConversationPane({
   const voice = useVoiceMode({
     onTranscript: (text) => sendRef.current(text),
     speakReplies: (appSettings?.voice_speak_replies ?? false) && voiceEnabled,
+    pushToTalk: (appSettings?.voice_push_to_talk ?? false) && !handsFreeOnly,
   });
   const setVoiceActive = useVoiceAssistantStore((s) => s.setActive);
   const setVoiceSpeaking = useVoiceAssistantStore((s) => s.setSpeaking);
@@ -471,6 +475,7 @@ export function ConversationPane({
         }
         if (frame.type === "tool_status") {
           const ts = frame as WSToolStatusFrame;
+          if (ts.status === "running") voice.onToolStart(ts.tool_name, ts.label);
           setToolActivities((prev) => {
             const idx = [...prev].reverse().findIndex((a) => a.tool_name === ts.tool_name);
             const trueIdx = idx >= 0 ? prev.length - 1 - idx : -1;
@@ -721,6 +726,9 @@ export function ConversationPane({
               onInterrupt={voice.interrupt}
               onExit={voice.exit}
               compact={compact}
+              pushToTalk={voice.pushToTalk}
+              onHoldStart={voice.holdStart}
+              onHoldEnd={voice.holdEnd}
             />
           </div>
         )}

@@ -6,6 +6,7 @@ Exposes:
   GET  /voice/voices      — available TTS voices (premium tiers first)
   POST /voice/transcribe  — audio clip → text (transcript is editable client-side)
   POST /voice/speak       — text → MP3 audio
+  POST /voice/warm        — voice is starting: read the day ahead of the first question
 
 Audio is proxied straight through to Google — never stored on disk or in the DB.
 """
@@ -24,7 +25,7 @@ from database import get_db
 from dependencies import get_current_user
 from models.db.user import User
 from routers.settings import _get_setting
-from services.voice import google_speech, vocabulary
+from services.voice import day_context, google_speech, vocabulary
 
 logger = logging.getLogger(__name__)
 
@@ -121,3 +122,11 @@ async def speak(
     except Exception as exc:  # noqa: BLE001
         raise _voice_error(exc) from exc
     return Response(content=audio, media_type="audio/mpeg")
+
+
+@router.post("/warm", status_code=status.HTTP_204_NO_CONTENT)
+async def warm(current_user: User = Depends(get_current_user)) -> Response:
+    """A voice conversation is starting: read today's calendar, tasks and mail
+    now, so the first spoken question does not wait for a lookup."""
+    await day_context.refresh(current_user.id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

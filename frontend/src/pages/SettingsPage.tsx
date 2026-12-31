@@ -1937,6 +1937,23 @@ function VoiceSection({
         </select>
       </Field>
 
+      <label className={cn("flex items-center gap-3", settings.google_key_set ? "cursor-pointer" : "opacity-50")}>
+        <input
+          type="checkbox"
+          checked={settings.voice_push_to_talk ?? false}
+          disabled={!settings.google_key_set}
+          onChange={(e) => onChange({ voice_push_to_talk: e.target.checked })}
+          className="h-4 w-4 rounded"
+        />
+        <div>
+          <p className="text-sm font-medium">Push to talk</p>
+          <p className="text-xs text-muted-foreground">
+            In voice chat, hold Space while you speak and let go to send. Gerry never cuts you off, and
+            doesn't wait for a pause. Off: just talk, and a one-second pause sends.
+          </p>
+        </div>
+      </label>
+
       {!settings.google_key_set && (
         <p className="text-xs text-muted-foreground">
           Add a Google Cloud API key and save to enable the microphone button in chat and spoken replies.

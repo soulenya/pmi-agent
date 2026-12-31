@@ -33,3 +33,8 @@ export async function speakText(text: string, voice?: string): Promise<Blob> {
   });
   return r.data as Blob;
 }
+
+/** A voice conversation is starting: read today's calendar, tasks and mail ahead of the first question. */
+export async function warmVoice(): Promise<void> {
+  await apiClient.post(`${BASE}/warm`);
+}

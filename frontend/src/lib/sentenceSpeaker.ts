@@ -11,6 +11,10 @@ import { speakText } from "@/api/voice";
 
 const MIN_CHUNK = 40; // don't synthesize tiny fragments ("Sure." alone sounds choppy)
 const MAX_CHUNK = 400; // force a cut if no sentence boundary shows up (lists, etc.)
+// The first thing said is what ends the silence, so it starts sooner: a short
+// sentence, or the first clause of a long one.
+const FIRST_SENTENCE_MIN = 12;
+const FIRST_CLAUSE_MIN = 30;
 
 export class SentenceSpeaker {
   private buffer = "";
@@ -20,6 +24,7 @@ export class SentenceSpeaker {
   private finished = false;
   private doneFired = false;
   private startedSpeaking = false;
+  private cutAny = false;
   private audio: HTMLAudioElement | null = null;
 
   constructor(
@@ -36,6 +41,13 @@ export class SentenceSpeaker {
     if (this.cancelled) return;
     this.buffer += text;
     this.extract(false);
+  }
+
+  /** Say a whole line now, ahead of whatever is fed later (e.g. "Checking your calendar."). */
+  say(text: string, speak: (t: string) => Promise<Blob> = speakText): void {
+    if (this.cancelled || !text.trim()) return;
+    this.queue.push(speak(text).catch(() => null));
+    void this.playLoop();
   }
 
   /** The reply is complete — flush whatever remains in the buffer. */
@@ -71,7 +83,10 @@ export class SentenceSpeaker {
       if (cut === -1) break;
       const chunk = this.buffer.slice(0, cut).trim();
       this.buffer = this.buffer.slice(cut);
-      if (chunk) this.enqueue(chunk);
+      if (chunk) {
+        this.cutAny = true;
+        this.enqueue(chunk);
+      }
     }
     if (flush) {
       const rest = this.buffer.trim();
@@ -82,13 +97,22 @@ export class SentenceSpeaker {
 
   /** Index to cut at, or -1 if no complete-enough sentence is buffered yet. */
   private findCut(): number {
+    const sentenceMin = this.cutAny ? MIN_CHUNK : FIRST_SENTENCE_MIN;
     // Sentence terminator (optionally followed by a closing quote/bracket)
     // then whitespace. Decimals like "1,200.50" never match (no whitespace).
     const re = /[.!?…]+[)"'\u201d\u2019]*\s/g;
     let m: RegExpExecArray | null;
     while ((m = re.exec(this.buffer)) !== null) {
       const end = m.index + m[0].length;
-      if (end >= MIN_CHUNK) return end;
+      if (end >= sentenceMin) return end;
+    }
+    if (!this.cutAny) {
+      // A comma between digits ("1,200") has no space after it, so never matches.
+      const clause = /[,;:\u2014]\s/g;
+      while ((m = clause.exec(this.buffer)) !== null) {
+        const end = m.index + m[0].length;
+        if (end >= FIRST_CLAUSE_MIN) return end;
+      }
     }
     const nl = this.buffer.indexOf("\n\n");
     if (nl !== -1 && nl >= MIN_CHUNK) return nl + 2;

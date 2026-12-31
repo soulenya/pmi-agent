@@ -122,6 +122,35 @@ async def test_effort_goes_in_the_request_body_and_a_model_that_refuses_it_still
 
 
 @pytest.mark.asyncio
+async def test_a_spoken_turn_caches_its_instructions_and_not_what_changes(monkeypatch):
+    captured: dict = {}
+
+    @asynccontextmanager
+    async def fake_stream(**kwargs):
+        captured.update(kwargs)
+
+        async def text_stream():
+            yield "ok"
+
+        async def get_final_message():
+            return _final_message()
+
+        yield SimpleNamespace(text_stream=text_stream(), get_final_message=get_final_message)
+
+    c = AnthropicClient(api_key="x")
+    c._client = SimpleNamespace(messages=SimpleNamespace(stream=fake_stream))
+    spoken = [MESSAGES[0], {"role": "system", "content": "# RIGHT NOW\nCalendar: nothing"}, MESSAGES[1]]
+    [ch async for ch in c.chat_stream(spoken, cache_system=True)]
+
+    inspect.signature(AsyncMessages.stream).bind(None, **captured)
+    assert captured["system"] == [
+        {"type": "text", "text": "Be brief.", "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": "# RIGHT NOW\nCalendar: nothing"},
+    ]
+    assert captured["messages"] == [{"role": "user", "content": "hi"}]
+
+
+@pytest.mark.asyncio
 async def test_a_refusal_that_is_not_about_effort_is_not_swallowed(monkeypatch):
     import anthropic
 

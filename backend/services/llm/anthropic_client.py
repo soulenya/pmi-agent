@@ -92,6 +92,18 @@ class AnthropicClient:
                 filtered.append({"role": role, "content": m.get("content", "")})
         return system, filtered
 
+    @staticmethod
+    def _system_blocks(messages: list[dict]) -> list[dict]:
+        """The system messages as separate blocks, the first one cached."""
+        blocks = [
+            {"type": "text", "text": m.get("content", "")}
+            for m in messages
+            if m.get("role") == "system" and m.get("content")
+        ]
+        if blocks:
+            blocks[0]["cache_control"] = {"type": "ephemeral"}
+        return blocks
+
     def _convert_tools(self, tools: list[dict]) -> list[dict]:
         """Convert Ollama/OpenAI tool format to Anthropic format."""
         result = []
@@ -136,11 +148,15 @@ class AnthropicClient:
         tools: list[dict] | None = None,
         temperature: float = 0.3,  # accepted, not sent — see module note
         effort: str | None = None,
+        cache_system: bool = False,
     ) -> AsyncGenerator[StreamChunk, None]:
         """Stream chat completion tokens.
 
         ``effort`` (low … max) is how hard the model thinks before it writes;
-        None leaves it to the model.
+        None leaves it to the model. ``cache_system`` caches the first system
+        message as well as the tools, for a turn that sends it pass after pass;
+        system messages after the first are sent uncached, so what changes
+        between turns belongs there.
         """
         system, filtered = self._split_messages(messages)
         kwargs: dict = {
@@ -149,7 +165,7 @@ class AnthropicClient:
             "messages": filtered,
         }
         if system:
-            kwargs["system"] = system
+            kwargs["system"] = self._system_blocks(messages) if cache_system else system
         if tools:
             kwargs["tools"] = self._convert_tools(tools)
         if effort and (self._model, effort) not in _NO_EFFORT:

@@ -208,6 +208,8 @@ read aloud by text-to-speech.
 - When you call a tool, call it without writing anything first. Whatever you
   write before a lookup is spoken, and so is your answer after it, so the user
   would hear the same thing twice.
+- If the answer needs more than one lookup, ask for all of them in the same
+  step, not one after another: each extra step is seconds of silence.
 """
 
 # Appended when the user is on a phone: a narrow screen, read with a thumb,
