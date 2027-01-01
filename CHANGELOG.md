@@ -4,6 +4,78 @@
 
 ## Changelog
 
+### v5.45.0 · build 335 — 2027-01-01
+**Voice: company terms, a newer speech model, and a turn that starts sooner**
+
+Voice chat mis-heard the company's own words and left several seconds of
+silence before every answer. A spoken turn now hears the jargon, knows
+the day before it is asked, and says what it is doing while it works.
+
+- **Transcription asks Speech-to-Text v2 for `chirp_3`**
+  (`GCP_STT_VOICE_MODEL`; blank keeps the v1 `latest_short` path) when
+  the v2 credentials are set up, for voice chat and dictation. If a v2
+  request fails the clip is transcribed as before and v2 is left alone
+  for five minutes. The v2 sync path keeps its credentials, token and
+  connection between clips; it used to sign in again for each one.
+- **Company terms go with every clip** (`services/voice/vocabulary.py`):
+  product names, standards, acronyms and people's names from
+  `brand.json` and the cached company truth, as speech adaptation on
+  both paths. Meeting transcription keeps its calendar-based list.
+- **The day is read when voice starts** (`services/voice/day_context.py`,
+  `POST /voice/warm`): today's and tomorrow's calendar, open tasks and
+  the last day's mail, held ten minutes and refreshed behind a turn
+  after three. It is a second system message, after the instructions,
+  and says when it was read. A section that could not be read is left
+  out. Anything changed by voice drops it.
+- **A lookup is announced** (`lib/lookupLines.ts`): the first tool of a
+  spoken turn is said aloud once ("Checking your calendar."), ahead of
+  the answer in the same queue. The first thing spoken may be a short
+  sentence or a clause, not a full 40 characters.
+- **Voice turns on Claude send 22 everyday tools plus `more_tools`**
+  (`services/agent/voice_tools.py`), which switches the full list on for
+  the rest of the turn, and cache the instructions as well as the tools.
+  A pass is about 25,000 tokens, down from 56,000. Read-only lookups
+  asked for in one step run at the same time, each on its own session.
+- **Two settings under Settings › AI › Voice**, both system settings:
+  `voice.effort` (Model default, Low … Maximum; sent to Claude as
+  `output_config.effort` on spoken turns only; a model that refuses a
+  level answers without it) and `voice.push_to_talk` (hold Space or the
+  strip's button; no pause to wait for; holding it while Gerry speaks
+  cuts in; the phone home stays hands-free). On a hub they are shared by
+  everyone, as the voice and speak-replies settings already are.
+- The pause that ends a hands-free utterance is 1 s (was 1.5 s). Speech
+  synthesis shares one connection instead of opening one per sentence.
+- **Voice chat on the Gerry page before a conversation is open.** The
+  button was drawn only once one was open, and the page opens with none.
+  With none open it starts one and begins listening.
+- **Fixed: the Gerry panel stayed attached to a conversation that was
+  gone** (deleted, or another install's database); the socket refused
+  everything sent to it and nothing said so. A 404 on its messages now
+  drops it and the panel picks a real one.
+- The hint under the voice picker named Studio and Neural2; the default
+  has been Chirp 3 HD for some time.
+- No migration.
+
+Measured on one desktop, from the question reaching the agent to the
+first thing said, low effort, one run each: calendar 4.4 s → 0.8 s,
+today's mail 5.5 s → 1.2 s, a contact in company truth 4.5 s → 1.3 s, a
+knowledge-base question 5.6 s → 1.4 s for the spoken "Searching…" with
+the answer at 5.4 s. On machine-read clips `chirp_3` got VACTOR, 510(k),
+IEC 60601-1, a supplier's name and MIL-STD 810H right where `latest_short`
+did not, at about the same speed; silence and noise came back empty.
+Spoken tests by the administrator on a desktop: transcription right on
+the test phrases, one mid-sentence cut-off at the 1 s pause, one
+"60601-1" heard as "60601 TAC 1". Thinking effort at Maximum took up to
+two minutes a turn and is not usable by voice.
+
+Backend suite 453 passed, 2 skipped; `tsc` and the production build
+pass. The pages were driven in a headless browser against a stubbed
+server for both voice modes, the settings, the Gerry page and a panel
+pointed at a missing conversation. Not yet checked: voice on the hub
+(there `chirp_3` depends on the hub fetching the speech key; without it
+clips go the old way), push to talk with a real voice, and lookups run
+together outside the tests.
+
 ### v5.44.2 · build 334 — 2026-12-16
 **The hub's web app is built with the company's brand file**
 

@@ -1901,7 +1901,7 @@ function VoiceSection({
         </div>
       </label>
 
-      <Field label="Voice" hint="Studio and Neural2 voices sound the most natural.">
+      <Field label="Voice" hint="Chirp 3 HD voices, listed first, are the newest and sound the most natural.">
         <select
           value={settings.voice_voice_name}
           disabled={!settings.google_key_set}

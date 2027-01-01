@@ -3,8 +3,8 @@
  * Increment BUILD_NUMBER and add an entry to CHANGELOG with every improvement.
  */
 
-export const BUILD_NUMBER = 334;
-export const BUILD_DATE = "2026-12-16";
+export const BUILD_NUMBER = 335;
+export const BUILD_DATE = "2027-01-01";
 
 export interface ChangelogEntry {
   build: number;
@@ -14,6 +14,22 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    build: 335,
+    date: "2027-01-01",
+    title: "Voice: Gerry hears your terms, answers sooner, and push to talk",
+    changes: [
+      "Gerry hears your terms. Voice chat and dictation use Google's newer Chirp 3 speech model and are given your product names, standards and people's names, so VACTOR, 510(k), IEC 60601-1 and the like come through right.",
+      "Everyday questions are answered sooner. When voice starts, Gerry reads today's and tomorrow's calendar, your open tasks and the last day's mail, so \"what's on my calendar\" needs no lookup. Say \"check again\" for a fresh read.",
+      "No more silence while Gerry looks something up: it says what it is checking (\"Checking your calendar.\") and starts speaking on its first short sentence.",
+      "Push to talk (Settings, AI, Voice): hold Space while you speak and let go to send. Gerry never cuts you off mid-sentence, and holding Space while it is speaking cuts in.",
+      "Thinking effort in voice chat (Settings, AI, Voice): choose how long Gerry thinks before a spoken answer. Lower starts sooner; higher suits harder questions. It starts on the model's own default, and typed chat is not affected.",
+      "Hands-free, the pause that ends what you say is one second, not one and a half.",
+      "Voice chat is at the top of the Gerry page before you open a conversation; clicking it starts one, already listening.",
+      "Fixed: the Gerry panel could stay attached to a conversation that no longer existed, and nothing said to it was answered. It now moves to a real one.",
+      "By voice, Gerry starts with its everyday tools and brings in the rest when a request needs them. Typed chat is unchanged.",
+    ],
+  },
   {
     build: 334,
     date: "2026-12-16",
