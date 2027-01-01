@@ -294,8 +294,10 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
   });
   const { voiceMode, voiceModeRef, toggle: toggleVoiceMode, exit: exitVoiceMode, interrupt: interruptSpeech } = voice;
 
-  // Phone starters: pick one on the landing view, land in a fresh conversation
-  // already listening. The choice rides in sessionStorage across the navigation.
+  // Voice starters: chosen before a conversation exists (the phone's landing
+  // view, or Voice chat on an empty chat page), they land in a fresh
+  // conversation already listening. The choice rides in sessionStorage across
+  // the navigation.
   const startWithVoice = useCallback(
     (kind: "talk" | "task" | "email") => {
       try {
@@ -309,7 +311,7 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
     [],
   );
   useEffect(() => {
-    if (!phone || !conversationId || !wsConnected) return;
+    if (!conversationId || !wsConnected) return;
     let kind: string | null = null;
     try {
       kind = sessionStorage.getItem(STARTER_KEY);
@@ -320,7 +322,7 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
     if (!kind) return;
     starterPrefixRef.current = STARTER_PREFIX[kind] ?? null;
     if (voiceEnabled && !voiceModeRef.current) toggleVoiceMode();
-  }, [phone, conversationId, wsConnected, voiceEnabled, toggleVoiceMode, voiceModeRef]);
+  }, [conversationId, wsConnected, voiceEnabled, toggleVoiceMode, voiceModeRef]);
 
   // â”€â”€ Conversation list â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const { data: conversations = [] } = useQuery({
@@ -962,27 +964,39 @@ export function ChatPage({ source = "local" }: { source?: Source } = {}) {
         {...dropProps}
       >
         <DropOverlay show={isDragOver} label="Drop files to attach to this conversation" />
-        {/* Status badge */}
-        {conversationId && (
+        {/* Status badge, and the way into voice. Voice is offered before any
+            conversation is open too: it starts one and begins listening. */}
+        {(conversationId || voiceEnabled) && (
           <div className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span
-              className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                wsConnected ? "bg-green-500" : "bg-yellow-500",
-              )}
-            />
-            {wsConnected ? "Connected" : "Connecting…"}
+            {conversationId && (
+              <>
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    wsConnected ? "bg-green-500" : "bg-yellow-500",
+                  )}
+                />
+                {wsConnected ? "Connected" : "Connecting…"}
+              </>
+            )}
             {voiceEnabled && (
               <button
-                onClick={toggleVoiceMode}
+                onClick={conversationId ? toggleVoiceMode : () => startWithVoice("talk")}
+                disabled={!conversationId && createConvMutation.isPending}
                 className={cn(
-                  "ml-auto flex items-center gap-1.5 rounded-md border transition-colors",
+                  "ml-auto flex items-center gap-1.5 rounded-md border transition-colors disabled:opacity-60",
                   phone ? "px-3 py-1.5 text-sm" : "px-2.5 py-1 text-xs",
                   voiceMode
                     ? "border-primary bg-primary/10 text-primary"
                     : "hover:bg-accent",
                 )}
-                title={voiceMode ? "Exit voice conversation (Esc)" : "Start a hands-free voice conversation"}
+                title={
+                  voiceMode
+                    ? "Exit voice conversation (Esc)"
+                    : conversationId
+                      ? "Start a voice conversation"
+                      : "Start a new conversation and talk to Gerry"
+                }
               >
                 {phone ? <Mic className="h-4 w-4" /> : <AudioLines className="h-3.5 w-3.5" />}
                 {voiceMode ? (phone ? "Stop" : "End voice chat") : (phone ? "Talk" : "Voice chat")}

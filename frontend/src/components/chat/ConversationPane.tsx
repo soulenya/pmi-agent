@@ -150,6 +150,8 @@ export interface ConversationPaneProps {
   voiceHost?: boolean;
   /** The phone home: it draws its own big mic and has no key to hold, so voice stays hands-free. */
   handsFreeOnly?: boolean;
+  /** The conversation is not on this computer any more (deleted, or another install's). */
+  onMissing?: (conversationId: string) => void;
 }
 
 export function ConversationPane({
@@ -165,7 +167,10 @@ export function ConversationPane({
   className,
   voiceHost = false,
   handsFreeOnly = false,
+  onMissing,
 }: ConversationPaneProps) {
+  const onMissingRef = useRef(onMissing);
+  onMissingRef.current = onMissing;
   const token = useAuthStore((s) => s.accessToken);
   const qc = useQueryClient();
   const onHub = source === "hub";
@@ -406,7 +411,11 @@ export function ConversationPane({
             ),
           ),
         )
-        .catch(() => {}),
+        .catch((err: { response?: { status?: number } }) => {
+          // Nothing said to a conversation that is gone is ever answered; the
+          // host picks another instead of leaving the pane attached to it.
+          if (err?.response?.status === 404) onMissingRef.current?.(convId);
+        }),
     [],
   );
   reloadRef.current = loadMessages;

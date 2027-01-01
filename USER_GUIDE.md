@@ -267,6 +267,8 @@ Navigate to **AI Assistant** in the sidebar.
 
 Voice is a mode of whichever conversation you are in, not a separate session. Click the **microphone** next to Send (in the Gerry panel, the project Chat tab or the full chat page), or **Talk with Little Gerry** where it appears, and the conversation turns spoken: a strip above the input shows **Listening**, **Got it**, **Thinking** or **Speaking**. Just talk; pause for a second and she answers aloud, sentence by sentence, then listens again. When an answer needs a lookup she says so first ("Checking your calendar."), so you are not left in silence. **Interrupt** cuts her off; **Esc** or the microphone button ends voice mode. Everything said is in the same history as what you typed. Voice needs the Google speech key from Settings › AI › Voice.
 
+On the Gerry page, **Voice chat** sits at the top right whether or not a conversation is open; with none open it starts a new one, already listening.
+
 Two settings in Settings › AI › Voice change how it feels. **Push to talk**: hold **Space** (or the strip's **Hold to talk** button) while you speak and let go to send; she never cuts you off mid-sentence, and holding Space while she is speaking cuts in. **Thinking effort in voice chat**: how long she thinks before answering; lower starts sooner, higher suits harder questions (Claude models only; typed chat is not affected).
 
 When voice starts she reads today's and tomorrow's calendar, your open tasks and the last day's mail, so everyday questions are answered straight away; ask her to "check again" for a fresh read. By voice she starts with her everyday tools and brings in the rest when a request needs them.

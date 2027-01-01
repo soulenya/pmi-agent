@@ -323,6 +323,20 @@ export function ChatSidebar() {
   // would otherwise create two empty conversations back-to-back.
   const ensuringConvRef = useRef(false);
 
+  // The panel remembers its conversation between sessions. One that has since
+  // been deleted (or belongs to another install's database) is dropped, so the
+  // effect below picks a real one; it is remembered so a stale list cannot
+  // hand it straight back.
+  const missingRef = useRef(new Set<string>());
+  const onMissing = useCallback(
+    (id: string) => {
+      missingRef.current.add(id);
+      qc.invalidateQueries({ queryKey: ["conversations"] });
+      if (useChatSidebarStore.getState().activeConversationId === id) setActiveConversationId(null);
+    },
+    [qc, setActiveConversationId],
+  );
+
   // Ensure we have a general conversation when open and not inside a project.
   useEffect(() => {
     // Wait until the list has actually loaded. useQuery returns an empty array
@@ -332,7 +346,9 @@ export function ChatSidebar() {
 
     // A shared project's conversation is read inside its project, where it is
     // kept in step; a person's own conversation that is also on the hub is fine.
-    const own = conversations.filter((c) => !(c.hub_mirror && c.project_id));
+    const own = conversations.filter(
+      (c) => !(c.hub_mirror && c.project_id) && !missingRef.current.has(c.id),
+    );
     if (own.length > 0) {
       setActiveConversationId(own[0].id);
       return;
@@ -527,6 +543,7 @@ export function ChatSidebar() {
           onConnectingChange={setIsConnecting}
           compact
           voiceHost
+          onMissing={bound ? undefined : onMissing}
           emptyHint={
             bound
               ? `Ask about ${here.name ?? "this project"}: its tasks, its room, what is late, what to do next.`
