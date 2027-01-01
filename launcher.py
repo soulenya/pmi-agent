@@ -13,12 +13,14 @@ import hashlib
 import json
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -314,6 +316,47 @@ def _update_token() -> str | None:
         return None
 
 
+def _bundled_tls_context() -> ssl.SSLContext | None:
+    """The certificate authorities that ship with the app (certifi), or None without it."""
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None
+
+
+def _open_url(req: urllib.request.Request, timeout: float):
+    """urlopen for the update check and the installer download.
+
+    On Windows, Python trusts the whole Windows certificate store, including
+    the intermediate certificates Windows keeps from past connections. When
+    one of those has expired and a site's chain runs through the same name,
+    OpenSSL takes the stored copy and refuses a chain every browser accepts.
+    GitHub moved to a chain through ISRG Root X2 in December 2026; PCs holding
+    the cross-signed copy that expired in 2025 then failed this check on every
+    launch, said nothing, and never updated again.
+
+    So a certificate refusal is tried once more against the list that ships
+    with the app. Nothing is trusted that was not before: the connection is
+    still verified, and the installer's signature is still checked after it.
+    """
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except (urllib.error.URLError, ssl.SSLCertVerificationError) as exc:
+        reason = exc if isinstance(exc, ssl.SSLCertVerificationError) else getattr(exc, "reason", None)
+        if not isinstance(reason, ssl.SSLCertVerificationError):
+            raise
+        context = _bundled_tls_context()
+        if context is None:
+            raise
+        _log(
+            "update: this computer's certificate store refused the connection "
+            f"({getattr(reason, 'verify_message', '') or reason}); checking it against the app's own list instead"
+        )
+        return urllib.request.urlopen(req, timeout=timeout, context=context)
+
+
 # Failed-update loop breaker: the apply script ALWAYS relaunches the app (so a
 # failed install never leaves Gerry permanently down), but if the install fails
 # repeatedly (e.g. the user declines the UAC elevation prompt) the relaunched
@@ -449,7 +492,7 @@ def _auto_update_release() -> bool:
                 "X-GitHub-Api-Version": "2022-11-28",
             },
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with _open_url(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
         latest = _parse_version(data.get("tag_name", "0.0.0"))
@@ -510,7 +553,7 @@ def _auto_update_release() -> bool:
                 target.unlink()
         except OSError:
             target = target.with_name(f"{target.stem}_{os.getpid()}{target.suffix}")
-        with urllib.request.urlopen(dl_req, timeout=300) as r, open(target, "wb") as out:
+        with _open_url(dl_req, timeout=300) as r, open(target, "wb") as out:
             shutil.copyfileobj(r, out)
 
         # The installer runs as administrator. Refuse anything not signed by us,

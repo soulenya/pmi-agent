@@ -87,6 +87,30 @@ whether a token was present.
 
 ---
 
+## If a PC stops updating
+
+The launcher's check at startup fails quietly: the current version starts and
+the reason is in `backend/logs/launcher.log`. Anything there that ends the
+check (no network, a refused token, a certificate error) shows as an install
+that simply stays on its version.
+
+**A stale certificate in the Windows store.** On Windows, Python trusts the
+whole Windows certificate store, including intermediates Windows has kept from
+past connections. In December 2026 GitHub moved to a certificate chain through
+ISRG Root X2; PCs still holding the cross-signed copy of that certificate that
+expired in September 2025 (`Cert:\CurrentUser\CA`) then logged
+`certificate verify failed: certificate has expired` on every launch and never
+updated. Browsers, `git` and `gh` were not affected. From 5.45.1 the launcher
+tries a refused connection once more against the list that ships with the app
+(certifi), so such a PC updates itself again.
+
+An install older than 5.45.1 on an affected PC cannot fetch that fix by itself.
+Once, on that PC: **Settings → System → Check for Updates → Install Update**
+(that path uses the app's own list already, and each person is the
+administrator of their own copy), or run the release's installer by hand.
+
+---
+
 ## The signature gate
 
 A downloaded installer runs with administrator rights, so the app does not take
