@@ -4,6 +4,73 @@
 
 ## Changelog
 
+### v5.45.1 · build 336 — 2027-01-01
+**Updates install again: the launcher's check and the Settings button**
+
+An installed copy stayed on 5.44.2 after 5.45.0 was published, and
+Settings › System › Install Update then said the update was downloaded and
+did nothing. Two separate faults.
+
+**1. The launcher's check at startup.** `launcher.log` had the same entry
+for every start since 30 December: `certificate verify failed: certificate
+has expired`, raised by the request to `api.github.com` in
+`_auto_update_release`.
+
+- **Cause.** GitHub now serves a chain `*.github.com` → YE2 → Root YE →
+  ISRG Root X2 → ISRG Root X1. On Windows, Python loads the whole Windows
+  store as trusted, including `Cert:\CurrentUser\CA`, where this PC held
+  the cross-signed ISRG Root X2 that expired on 2025-09-15. OpenSSL
+  prefers a stored certificate to the one the server sends, found the
+  expired copy and refused the chain. The copy the server sends is valid
+  to 2032. Browsers, `git`, `gh` and the app's own `httpx` calls (certifi)
+  were not affected, so nothing else showed it. The last update that
+  worked here was 5.44.2 on 16 December.
+- **Fixed: a certificate refusal is tried once more against certifi**
+  (`launcher.py`, `_open_url`, used for the release check and the
+  installer download). The connection is still verified and the
+  installer's signature is still checked afterwards. Other failures are
+  not retried, and without certifi the first error stands. The fallback is
+  logged.
+
+**2. Settings › System › Install Update.** The download and the signature
+check passed, the page said the app would close, install and reopen, and
+`apply_update.log` got no entry.
+
+- **Cause.** `routers/update.py` started `apply_update.ps1` with
+  `DETACHED_PROCESS`, which gives Windows PowerShell no console. On this
+  PC PowerShell started that way exits without running the script and
+  reports nothing, so the endpoint returned success. The same command
+  with a hidden console, or started through the shell as the launcher
+  does, runs the script and outlives the backend.
+- **Fixed: the script is started through the shell with a hidden window**
+  (`_start_windows_script`, `os.startfile`, the launcher's method), with a
+  `CREATE_NO_WINDOW` spawn if the shell refuses. The developer-checkout
+  path (`update.ps1`) used the same call and has the same fix.
+- How long the button had been failing, and on how many PCs, is not
+  known. The launcher's last-resort spawn, used only if the shell refuses,
+  still uses `DETACHED_PROCESS` and is unchanged.
+
+**An affected install cannot fetch this by itself**, by either route: on a
+PC with the stale certificate, run the 5.45.1 installer by hand once.
+`docs/AUTO_UPDATE.md` has a section on it. How many PCs hold the expired
+certificate is not known; any that do have not updated since GitHub's
+change and show no error.
+
+No other change. No migration.
+
+Checked on the affected PC with the expired certificate still in its
+store: the old call fails and `_open_url` gets HTTP 200; a dry run of
+`_auto_update_release` with the install step stubbed went check →
+download → "signature OK" for 5.45.0, logging the fallback twice. With
+expired certificates left out of the store's list the plain check also
+passes, which is what identified the certificate. For the button:
+PowerShell started the old way wrote nothing; `_start_windows_script`,
+by both routes, ran a probe script with spaces in its paths after the
+Python that started it had exited. Backend suite 458 passed, 2
+skipped; `tsc` and the production build pass. Not checked: a real install
+through the new launcher or the new button, and macOS (both faults are
+specific to Windows).
+
 ### v5.45.0 · build 335 — 2027-01-01
 **Voice: company terms, a newer speech model, and a turn that starts sooner**
 

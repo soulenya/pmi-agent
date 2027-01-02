@@ -3,7 +3,7 @@
  * Increment BUILD_NUMBER and add an entry to CHANGELOG with every improvement.
  */
 
-export const BUILD_NUMBER = 335;
+export const BUILD_NUMBER = 336;
 export const BUILD_DATE = "2027-01-01";
 
 export interface ChangelogEntry {
@@ -14,6 +14,17 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    build: 336,
+    date: "2027-01-01",
+    title: "Updates install again on PCs where they had quietly stopped",
+    changes: [
+      "Fixed: on some Windows PCs the app stopped updating itself in late December and said nothing. GitHub changed its security certificate, and an old expired certificate kept by Windows made the app's check for a new version fail every time it started. The check now gets past that.",
+      "Fixed: in Settings, System, the Install Update button could say the update was downloaded and that the app would close and reopen, and then nothing happened. It now installs the update.",
+      "If your app was stuck on an older version, neither of those could bring it here by itself: the new installer had to be run by hand once. From this version on it updates itself again.",
+      "Nothing else changes.",
+    ],
+  },
   {
     build: 335,
     date: "2027-01-01",
