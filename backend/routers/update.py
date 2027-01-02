@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,35 @@ def _load_update_verify():
 def _is_installed() -> bool:
     """True for installed copies (no git checkout); False for developer checkouts."""
     return not (_PROJECT_ROOT / ".git").exists()
+
+
+def _start_windows_script(script: Path, arguments: list[str]) -> None:
+    """Start a PowerShell script that stops and replaces this app, so must outlive it.
+
+    Started the way launcher.py starts it: through the shell, with a hidden
+    window. It used to be spawned with DETACHED_PROCESS, which gives Windows
+    PowerShell no console at all; PowerShell then exits before it runs the
+    script and reports nothing. "Install Update" said the update was
+    downloaded, and nothing ever installed it. A hidden-window spawn is the
+    fallback if the shell refuses.
+
+    ``arguments`` are the script's own, as ``-Name`` then its value.
+    """
+    quoted = " ".join(a if a.startswith("-") else f'"{a}"' for a in arguments)
+    try:
+        os.startfile(  # type: ignore[attr-defined]  # Windows only, as is this function
+            "powershell.exe",
+            arguments=f'-NoProfile -ExecutionPolicy Bypass -File "{script}" {quoted}',
+            show_cmd=0,  # SW_HIDE; the installer's own elevation prompt still shows
+        )
+        return
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not start %s through the shell; spawning it instead", script.name)
+    subprocess.Popen(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), *arguments],
+        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+        close_fds=True,
+    )
 
 
 def _update_token() -> str | None:
@@ -326,16 +356,7 @@ async def _apply_release() -> UpdateResult:
 
     try:
         if sys.platform == "win32":
-            subprocess.Popen(
-                [
-                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                    "-File", str(apply_script),
-                    "-Installer", str(target),
-                    "-AppDir", str(_PROJECT_ROOT),
-                ],
-                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-                close_fds=True,
-            )
+            _start_windows_script(apply_script, ["-Installer", str(target), "-AppDir", str(_PROJECT_ROOT)])
         else:
             subprocess.Popen(
                 ["/bin/bash", str(apply_script), str(target), str(_PROJECT_ROOT)],
@@ -359,17 +380,7 @@ def _apply_git() -> UpdateResult:
 
     try:
         if sys.platform == "win32":
-            subprocess.Popen(
-                [
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-ExecutionPolicy", "Bypass",
-                    "-File", str(update_script),
-                    "-ProjectRoot", str(_PROJECT_ROOT),
-                ],
-                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-                close_fds=True,
-            )
+            _start_windows_script(update_script, ["-ProjectRoot", str(_PROJECT_ROOT)])
         else:
             subprocess.Popen(
                 ["bash", str(update_script.with_suffix(".sh")), str(_PROJECT_ROOT)],

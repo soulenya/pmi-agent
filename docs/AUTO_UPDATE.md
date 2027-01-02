@@ -105,9 +105,16 @@ tries a refused connection once more against the list that ships with the app
 (certifi), so such a PC updates itself again.
 
 An install older than 5.45.1 on an affected PC cannot fetch that fix by itself.
-Once, on that PC: **Settings → System → Check for Updates → Install Update**
-(that path uses the app's own list already, and each person is the
-administrator of their own copy), or run the release's installer by hand.
+Run the 5.45.1 (or later) installer on that PC by hand, once. Settings → System
+→ Install Update is not a way round it on those versions: see below.
+
+**Settings → System → Install Update did nothing.** Up to 5.45.0 the button
+could download and verify the installer, say the app would close, install and
+reopen, and then do nothing, with no entry in `backend/logs/apply_update.log`.
+The backend started `apply_update.ps1` with no console at all, and Windows
+PowerShell started that way can exit without running the script. From 5.45.1 the
+backend starts it the way the launcher does (through the shell, window hidden).
+On an older version, run the release's installer by hand instead.
 
 ---
 
